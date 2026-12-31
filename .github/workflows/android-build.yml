@@ -11,6 +11,8 @@ jobs:
   build-debug:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -244,3 +246,30 @@ jobs:
           name: veyra-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish raw APK to GitHub Release (no ZIP)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "${APK_PATH}" ]; then
+            echo "::error::Expected APK not found at ${APK_PATH}."
+            exit 1
+          fi
+
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          TAG="v${VERSION_NAME:-0.0.0}-b${VERSION_CODE:-0}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_PATH}" --clobber
+          else
+            gh release create "${TAG}" "${APK_PATH}" \
+              --title "Veyra v${VERSION_NAME} (build ${VERSION_CODE})" \
+              --notes "APK de prueba directa (sin ZIP). Firmas SHA-1 y SHA-256 verificadas." \
+              --prerelease
+          fi
+
+          echo "Direct APK published on GitHub Release ${TAG}:"
+          gh release view "${TAG}" --json url --jq '.url'
