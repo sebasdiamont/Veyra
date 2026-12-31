@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,6 +24,7 @@ import com.sebasdiamont.veyra.core.sync.AuthSessionProvider
 import com.sebasdiamont.veyra.core.sync.AuthSessionState
 import com.sebasdiamont.veyra.core.sync.CloudSyncGateway
 import com.sebasdiamont.veyra.core.sync.SyncStatus
+import com.sebasdiamont.veyra.feature.home.AccountScreen
 import com.sebasdiamont.veyra.feature.home.HomeScreen
 import com.sebasdiamont.veyra.feature.home.HomeUiState
 import com.sebasdiamont.veyra.feature.home.HomeViewModel
@@ -282,7 +284,7 @@ class HomeAuthAndClaimFlowTest {
     }
 
   @Test
-  fun `home screen renders real auth controls, account info, and claim confirmation dialog`() {
+  fun `account screen renders real auth controls, account info, and claim confirmation dialog`() {
     var signInClicks = 0
     var signOutClicks = 0
     var confirmClicks = 0
@@ -303,11 +305,8 @@ class HomeAuthAndClaimFlowTest {
     composeTestRule.setContent {
       val state by uiState.collectAsState()
       VeyraTheme(themeMode = VeyraThemeMode.LIGHT) {
-        HomeScreen(
+        AccountScreen(
           uiState = state,
-          themeMode = VeyraThemeMode.LIGHT,
-          onCycleThemeMode = {},
-          onOpenArchitecture = {},
           onSignInWithGoogle = { signInClicks++ },
           onSignOut = { signOutClicks++ },
           onConfirmClaimUnownedData = { confirmClicks++ },
@@ -371,6 +370,41 @@ class HomeAuthAndClaimFlowTest {
       .assertIsDisplayed()
       .performClick()
     assertEquals(1, signOutClicks)
+  }
+
+  @Test
+  fun `home screen moves sign-in and personalize cards out and opens tabs and account screens`() {
+    var openAccountClicks = 0
+    var openTabsClicks = 0
+
+    composeTestRule.setContent {
+      VeyraTheme(themeMode = VeyraThemeMode.LIGHT) {
+        HomeScreen(
+          uiState =
+            HomeUiState(
+              engineVersion = "162.0",
+              authSessionState = AuthSessionState.SignedOut,
+              appVersionName = "0.1.0",
+              applicationId = "com.sebasdiamont.veyra",
+            ),
+          themeMode = VeyraThemeMode.LIGHT,
+          onCycleThemeMode = {},
+          openTabCount = 3,
+          onOpenAccount = { openAccountClicks++ },
+          onOpenTabs = { openTabsClicks++ },
+        )
+      }
+    }
+
+    assertTrue(composeTestRule.onAllNodesWithTag("status_card_firebase").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("home_quick_settings").fetchSemanticsNodes().isEmpty())
+
+    composeTestRule.onNodeWithTag("home_tabs_button").assertIsDisplayed().performClick()
+    assertEquals(1, openTabsClicks)
+    composeTestRule.onNodeWithTag("home_view_tabs_pill").assertIsDisplayed().performClick()
+    assertEquals(2, openTabsClicks)
+    composeTestRule.onNodeWithTag("home_account_avatar_button").assertIsDisplayed().performClick()
+    assertEquals(1, openAccountClicks)
   }
 }
 

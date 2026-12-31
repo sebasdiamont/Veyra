@@ -15,12 +15,14 @@ import androidx.compose.ui.test.performScrollToNode
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
 import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarZone
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
 import com.sebasdiamont.veyra.feature.home.BrowserScreen
 import com.sebasdiamont.veyra.feature.home.BrowserUiState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -130,11 +132,96 @@ class ToolbarCustomizationAndGesturesTest {
     composeTestRule.onNodeWithTag("edit_tab_menu_editor").performClick()
     composeTestRule.onNodeWithTag("edit_menu_order_list").assertIsDisplayed()
 
+    // Essential SETTINGS item in Menu never arms delete badge and cannot be removed
+    composeTestRule.onNodeWithTag("edit_menu_order_list")
+      .performScrollToNode(hasTestTag("editable_menu_item_settings"))
+    composeTestRule.onNodeWithTag("editable_menu_item_settings").performClick()
+    composeTestRule.onNodeWithTag("editable_menu_item_settings").performClick()
+    assertTrue(composeTestRule.onAllNodesWithTag("delete_badge_menu_settings").fetchSemanticsNodes().isEmpty())
+    val settingsRemoveAttempt =
+      ToolbarLayoutEditor.removeShortcut(
+        BrowserPreferences(),
+        BrowserShortcutId.SETTINGS,
+        ToolbarZone.MENU,
+      )
+    assertFalse(settingsRemoveAttempt.preferences.menuItems.isEmpty())
+    assertTrue(BrowserShortcutId.SETTINGS in settingsRemoveAttempt.preferences.menuItems)
+
+    // Non-essential items can be added and removed in Menu editor
+    composeTestRule.onNodeWithTag("edit_menu_order_list")
+      .performScrollToNode(hasTestTag("menu_add_item_clear_site_data"))
+    composeTestRule.onNodeWithTag("menu_add_item_clear_site_data").performClick()
+    composeTestRule.onNodeWithTag("edit_menu_order_list")
+      .performScrollToNode(hasTestTag("editable_menu_item_clear_site_data"))
+    composeTestRule.onNodeWithTag("editable_menu_item_clear_site_data").assertIsDisplayed()
+
     // 7. Reset to factory restores HOME back to top bar and removes added SHARE from bottom bar
     composeTestRule.onNodeWithTag("edit_reset_factory_button").performClick()
     composeTestRule.onNodeWithTag("confirm_factory_reset_button").performClick()
     assertTrue(resetCalled)
     composeTestRule.onNodeWithTag("editable_item_top_home").assertIsDisplayed()
     assertFalse(composeTestRule.onAllNodesWithTag("editable_item_bottom_share").fetchSemanticsNodes().isNotEmpty())
+  }
+
+  @Test
+  fun `system back navigates inside webpage history before returning to home`() {
+    var goBackCalls = 0
+    var navigateHomeCalls = 0
+    val canGoBackState = mutableStateOf(true)
+
+    composeTestRule.setContent {
+      val canGoBack by canGoBackState
+      val tab =
+        BrowserTabState(
+          id = BrowserTabId("t1"),
+          url = "https://veyra.dev/article",
+          title = "Article",
+          canGoBack = canGoBack,
+        )
+      val uiState =
+        BrowserUiState(
+          tabs = listOf(tab),
+          activeTabId = tab.id,
+          preferences = BrowserPreferences(),
+        )
+
+      VeyraTheme(themeMode = VeyraThemeMode.DARK) {
+        BrowserScreen(
+          uiState = uiState,
+          resolveGeckoSession = { null },
+          animationsEnabled = false,
+          onEnsureActiveTab = {},
+          onSubmitInput = { true },
+          onGoBack = { goBackCalls++ },
+          onGoForward = {},
+          onReloadOrStop = {},
+          onRetryCurrentTab = {},
+          onSelectTab = {},
+          onCloseTab = {},
+          onToggleBookmarkCurrentPage = {},
+          onOpenBookmark = {},
+          onDeleteBookmark = {},
+          onNavigateHome = { navigateHomeCalls++ },
+          onDismissInputError = {},
+          onDismissNotice = {},
+        )
+      }
+    }
+
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(1, goBackCalls)
+    assertEquals(0, navigateHomeCalls)
+
+    canGoBackState.value = false
+    composeTestRule.waitForIdle()
+    composeTestRule.runOnUiThread {
+      composeTestRule.activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(1, goBackCalls)
+    assertEquals(1, navigateHomeCalls)
   }
 }

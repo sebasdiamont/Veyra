@@ -3,18 +3,19 @@ package com.example.navigation
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
@@ -34,11 +35,14 @@ import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.TrackingProtectionMode
+import com.sebasdiamont.veyra.feature.home.AccountScreen
 import com.sebasdiamont.veyra.feature.home.BrowserScreen
+import com.sebasdiamont.veyra.feature.home.BrowserTabsOverviewSheet
 import com.sebasdiamont.veyra.feature.home.BrowserUiState
 import com.sebasdiamont.veyra.feature.home.ClearDataRange
 import com.sebasdiamont.veyra.feature.home.DownloadsScreen
 import com.sebasdiamont.veyra.feature.home.ExtensionsScreen
+import com.sebasdiamont.veyra.feature.home.HistoryScreen
 import com.sebasdiamont.veyra.feature.home.HomeScreen
 import com.sebasdiamont.veyra.feature.home.HomeUiState
 import com.sebasdiamont.veyra.feature.home.LibraryScreen
@@ -61,12 +65,18 @@ import org.mozilla.geckoview.GeckoSession
 
 @Serializable data object ExtensionsRoute
 
+@Serializable data object AccountRoute
+
+@Serializable data object HistoryRoute
+
 @Composable
 fun VeyraNavHost(
   uiState: HomeUiState,
   browserUiState: BrowserUiState,
   themeMode: VeyraThemeMode,
   animationsEnabled: Boolean = true,
+  onPrewarmSession: () -> Unit = {},
+  onToggleUltraOptimization: ((Boolean) -> Unit)? = null,
   onCycleThemeMode: () -> Unit,
   resolveGeckoSession: (BrowserTabId?) -> GeckoSession?,
   thumbnailProvider: (BrowserTabId) -> Bitmap? = { null },
@@ -171,86 +181,121 @@ fun VeyraNavHost(
   val navigateToBrowser = {
     navController.navigate(BrowserRoute) { launchSingleTop = true }
   }
+  val useMotion = animationsEnabled && !browserUiState.preferences.ultraOptimizationEnabled
 
   NavHost(
     navController = navController,
     startDestination = HomeRoute,
     modifier = modifier,
     enterTransition = {
-      if (animationsEnabled) fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 12 }
-      else EnterTransition.None
+      if (useMotion) fadeIn(tween(150)) else EnterTransition.None
     },
     exitTransition = {
-      if (animationsEnabled) fadeOut(tween(180)) else ExitTransition.None
+      if (useMotion) fadeOut(tween(120)) else ExitTransition.None
     },
     popEnterTransition = {
-      if (animationsEnabled) fadeIn(tween(200)) else EnterTransition.None
+      if (useMotion) fadeIn(tween(140)) else EnterTransition.None
     },
     popExitTransition = {
-      if (animationsEnabled) fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { it / 12 }
-      else ExitTransition.None
+      if (useMotion) fadeOut(tween(120)) else ExitTransition.None
     },
   ) {
     composable<HomeRoute> {
-      HomeScreen(
-        uiState = uiState,
-        themeMode = themeMode,
-        onCycleThemeMode = onCycleThemeMode,
-        onSignInWithGoogle = onSignInWithGoogle,
-        onSignOut = onSignOut,
-        onRequestSync = onRequestSync,
-        onConfirmClaimUnownedData = onConfirmClaimUnownedData,
-        onDeclineClaimUnownedData = onDeclineClaimUnownedData,
-        onReopenClaimPrompt = onReopenClaimPrompt,
-        onDismissAuthError = onDismissAuthError,
-        onDismissAuthNotice = onDismissAuthNotice,
-        openTabCount = browserUiState.tabCount,
-        searchEngineName =
-          com.sebasdiamont.veyra.core.engine.SearchEngineConfig.fromKey(
-              browserUiState.preferences.searchEngineKey,
-              browserUiState.preferences.customSearchTemplate,
-            )
-            .name,
-        bookmarks = browserUiState.bookmarks,
-        preferences = browserUiState.preferences,
-        extensionCount = browserUiState.extensions.count { it.enabled },
-        onOpenBookmark = { bm ->
-          onOpenBookmark(bm)
-          navigateToBrowser()
-        },
-        onSubmitBrowserInput = { input ->
-          val accepted = onSubmitBrowserInput(input)
-          if (accepted) navigateToBrowser()
-          accepted
-        },
-        onOpenBrowser = {
-          onEnsureActiveTab()
-          navigateToBrowser()
-        },
-        onOpenPrivateTab = {
-          onNewTab(true, null)
-          navigateToBrowser()
-        },
-        onOpenExtensions = { navController.navigate(ExtensionsRoute) },
-        onOpenLibrary = { navController.navigate(LibraryRoute) },
-        onOpenDownloads = { navController.navigate(DownloadsRoute) },
-        onOpenPrivacy = { navController.navigate(PrivacyRoute) },
-        onOpenSettings = { navController.navigate(SettingsRoute) },
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
-      )
+      var showHomeTabsSheet by remember { mutableStateOf(false) }
+
+      Box(modifier = Modifier.fillMaxSize()) {
+        HomeScreen(
+          uiState = uiState,
+          themeMode = themeMode,
+          onCycleThemeMode = onCycleThemeMode,
+          onSignInWithGoogle = onSignInWithGoogle,
+          onSignOut = onSignOut,
+          onRequestSync = onRequestSync,
+          onConfirmClaimUnownedData = onConfirmClaimUnownedData,
+          onDeclineClaimUnownedData = onDeclineClaimUnownedData,
+          onReopenClaimPrompt = onReopenClaimPrompt,
+          onDismissAuthError = onDismissAuthError,
+          onDismissAuthNotice = onDismissAuthNotice,
+          openTabCount = browserUiState.tabCount,
+          searchEngineName =
+            com.sebasdiamont.veyra.core.engine.SearchEngineConfig.fromKey(
+                browserUiState.preferences.searchEngineKey,
+                browserUiState.preferences.customSearchTemplate,
+              )
+              .name,
+          bookmarks = browserUiState.bookmarks,
+          preferences = browserUiState.preferences,
+          extensionCount = browserUiState.extensions.count { it.enabled },
+          onOpenBookmark = { bm ->
+            onOpenBookmark(bm)
+            navigateToBrowser()
+          },
+          onSubmitBrowserInput = { input ->
+            val accepted = onSubmitBrowserInput(input)
+            if (accepted) navigateToBrowser()
+            accepted
+          },
+          onOpenBrowser = {
+            onEnsureActiveTab()
+            navigateToBrowser()
+          },
+          onOpenPrivateTab = {
+            onNewTab(true, null)
+            navigateToBrowser()
+          },
+          onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+          onOpenLibrary = { navController.navigate(LibraryRoute) },
+          onOpenDownloads = { navController.navigate(DownloadsRoute) },
+          onOpenPrivacy = { navController.navigate(PrivacyRoute) },
+          onOpenSettings = { navController.navigate(SettingsRoute) },
+          onOpenAccount = { navController.navigate(AccountRoute) },
+          onOpenTabs = { showHomeTabsSheet = true },
+          onPrewarmSession = onPrewarmSession,
+          contentPadding = contentPadding,
+          modifier = Modifier.fillMaxSize(),
+        )
+
+        if (showHomeTabsSheet) {
+          BrowserTabsOverviewSheet(
+            tabs = browserUiState.tabs,
+            activeTabId = browserUiState.activeTabId,
+            groups = browserUiState.groups,
+            canRestoreClosedTab = browserUiState.recentlyClosedTabs.isNotEmpty(),
+            thumbnailsVersion = browserUiState.thumbnailsVersion,
+            gridColumns = browserUiState.preferences.tabGridColumns,
+            showSearchBar = browserUiState.preferences.showTabSearchBar,
+            controlsAtBottom = browserUiState.preferences.tabSwitcherControlsBottom,
+            ultraOptimizationEnabled = browserUiState.preferences.ultraOptimizationEnabled,
+            onUpdateTabViewPrefs = onUpdateTabSwitcherPrefs,
+            thumbnailProvider = thumbnailProvider,
+            onSelectTab = { id ->
+              showHomeTabsSheet = false
+              onSelectTab(id)
+              navigateToBrowser()
+            },
+            onCloseTab = onCloseTab,
+            onCloseOtherTabs = onCloseOtherTabs,
+            onCloseAllTabs = onCloseAllTabs,
+            onCloseAllPrivateTabs = onCloseAllPrivateTabs,
+            onRestoreClosedTab = onRestoreClosedTab,
+            onNewTab = { priv, gid ->
+              showHomeTabsSheet = false
+              onNewTab(priv, gid)
+              navigateToBrowser()
+            },
+            onCreateGroup = onCreateGroup,
+            onDeleteGroup = onDeleteGroup,
+            onMoveTabToGroup = onMoveTabToGroup,
+            onDismiss = { showHomeTabsSheet = false },
+          )
+        }
+      }
     }
 
     composable<BrowserRoute> {
-      BackHandler(
-        enabled =
-          browserUiState.readerState.isOpen || browserUiState.canGoBackActiveTab
-      ) {
-        onBrowserGoBack()
-      }
-
       BrowserScreen(
         uiState = browserUiState,
-        animationsEnabled = animationsEnabled,
+        animationsEnabled = useMotion,
         resolveGeckoSession = resolveGeckoSession,
         thumbnailProvider = thumbnailProvider,
         onStoreThumbnail = onStoreThumbnail,
@@ -314,6 +359,7 @@ fun VeyraNavHost(
         onResetToolbarToFactory = onResetToolbarToFactory,
         onMarkToolbarTutorialSeen = onMarkToolbarTutorialSeen,
         onUpdateTabSwitcherPrefs = onUpdateTabSwitcherPrefs,
+        onOpenHistory = { navController.navigate(HistoryRoute) },
         onOpenLibrary = { navController.navigate(LibraryRoute) },
         onOpenDownloads = { navController.navigate(DownloadsRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },
@@ -346,7 +392,8 @@ fun VeyraNavHost(
         onDeleteReadingListItem = onDeleteReadingListItem,
         onDeleteHistoryEntry = onDeleteHistoryEntry,
         onClearHistory = onClearHistory,
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
       )
     }
 
@@ -361,7 +408,8 @@ fun VeyraNavHost(
         onRetry = onRetryDownload,
         onDelete = onDeleteDownload,
         onClearHistory = onClearDownloadHistory,
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
       )
     }
 
@@ -380,7 +428,8 @@ fun VeyraNavHost(
         onUpdatePreferences = onUpdatePreferences,
         onRevokePermission = onRevokePermission,
         onClearBrowsingData = onClearBrowsingData,
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
       )
     }
 
@@ -390,12 +439,18 @@ fun VeyraNavHost(
         translationLanguages = browserUiState.translationLanguages,
         extensionCount = browserUiState.extensions.size,
         onUpdatePreferences = onUpdatePreferences,
+        onToggleUltraOptimization = { enabled ->
+          if (onToggleUltraOptimization != null) onToggleUltraOptimization(enabled)
+          else onUpdatePreferences { it.withUltraOptimization(enabled) }
+        },
         onPickWallpaper = onPickWallpaper,
         onClearWallpaper = onClearWallpaper,
         onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+        onOpenAccount = { navController.navigate(AccountRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },
         onNavigateBack = { navController.popBackStack() },
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
       )
     }
 
@@ -428,7 +483,41 @@ fun VeyraNavHost(
         },
         onAnswerInstallPrompt = onAnswerExtensionInstallPrompt,
         onDismissPopup = onDismissExtensionPopup,
-        modifier = Modifier.fillMaxSize().padding(contentPadding),
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+
+    composable<AccountRoute> {
+      AccountScreen(
+        uiState = uiState,
+        onSignInWithGoogle = onSignInWithGoogle,
+        onSignOut = onSignOut,
+        onRequestSync = onRequestSync,
+        onConfirmClaimUnownedData = onConfirmClaimUnownedData,
+        onDeclineClaimUnownedData = onDeclineClaimUnownedData,
+        onReopenClaimPrompt = onReopenClaimPrompt,
+        onDismissAuthError = onDismissAuthError,
+        onDismissAuthNotice = onDismissAuthNotice,
+        onOpenLibrary = { navController.navigate(LibraryRoute) },
+        onNavigateBack = { navController.popBackStack() },
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+
+    composable<HistoryRoute> {
+      HistoryScreen(
+        history = browserUiState.history,
+        onNavigateBack = { navController.popBackStack() },
+        onOpenUrl = { url ->
+          onSubmitBrowserInput(url)
+          navigateToBrowser()
+        },
+        onDeleteHistoryEntry = onDeleteHistoryEntry,
+        onClearHistory = onClearHistory,
+        contentPadding = contentPadding,
+        modifier = Modifier.fillMaxSize(),
       )
     }
   }

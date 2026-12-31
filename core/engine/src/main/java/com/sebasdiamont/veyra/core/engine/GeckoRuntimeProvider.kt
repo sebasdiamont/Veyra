@@ -278,6 +278,13 @@ class GeckoRuntimeProvider(
         TranslationLanguageOption("it", "Italiano"),
         TranslationLanguageOption("ja", "Japonés"),
         TranslationLanguageOption("zh", "Chino"),
+        TranslationLanguageOption("ko", "Coreano"),
+        TranslationLanguageOption("ru", "Ruso"),
+        TranslationLanguageOption("ar", "Árabe"),
+        TranslationLanguageOption("hi", "Hindi"),
+        TranslationLanguageOption("nl", "Neerlandés"),
+        TranslationLanguageOption("pl", "Polaco"),
+        TranslationLanguageOption("tr", "Turco"),
       )
   }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Image
@@ -83,11 +86,16 @@ fun SettingsScreen(
   translationLanguages: List<TranslationLanguageOption>,
   extensionCount: Int = 0,
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit,
+  onToggleUltraOptimization: (Boolean) -> Unit = { enabled ->
+    onUpdatePreferences { it.withUltraOptimization(enabled) }
+  },
   onPickWallpaper: (Uri) -> Unit = {},
   onClearWallpaper: () -> Unit = {},
   onOpenExtensions: () -> Unit = {},
+  onOpenAccount: () -> Unit = {},
   onOpenPrivacy: () -> Unit,
   onNavigateBack: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
 ) {
   var customSearchDraft by remember(preferences.customSearchTemplate) {
@@ -129,7 +137,7 @@ fun SettingsScreen(
   val isDark = VeyraTheme.extendedColors.isDark
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
       Column(
         modifier =
           Modifier.fillMaxSize()
@@ -165,6 +173,55 @@ fun SettingsScreen(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+          // 0. Ultra Optimization Mode
+          SettingsSectionCard(
+            title = "Rendimiento extremo",
+            icon = Icons.Outlined.Bolt,
+            tint = MaterialTheme.colorScheme.primary,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = "Ultra optimización",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Medium,
+                )
+                Text(
+                  text =
+                    "Desactiva animaciones, sugerencias, miniaturas, fondo de inicio y extras visuales para máxima fluidez. Al desactivarlo restaura tu configuración exacta.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = preferences.ultraOptimizationEnabled,
+                onCheckedChange = onToggleUltraOptimization,
+                modifier = Modifier.testTag("settings_ultra_optimization_switch"),
+              )
+            }
+            if (preferences.ultraOptimizationEnabled) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth().testTag("settings_ultra_active_banner"),
+              ) {
+                Text(
+                  text = "Modo ultra optimizado activo: solo funciones esenciales para navegación instantánea.",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+              }
+            }
+          }
+
           // 1. Minimalist Appearance & OLED customization
           SettingsSectionCard(
             title = "Apariencia y minimalismo",
@@ -586,7 +643,17 @@ fun SettingsScreen(
             }
           }
 
-          // 8. Privacy shortcut
+          // 8. Account & Privacy shortcuts
+          OutlinedButton(
+            onClick = onOpenAccount,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_account_button"),
+          ) {
+            Icon(Icons.Outlined.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Cuenta y sincronización")
+          }
+
           OutlinedButton(
             onClick = onOpenPrivacy,
             shape = RoundedCornerShape(18.dp),

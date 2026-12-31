@@ -11,7 +11,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.sebasdiamont.veyra.core.data.local.VeyraDatabase
+import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.repository.RoomLocalBrowserRepository
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraSurfaceStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.BrowserErrorCategory
@@ -273,6 +275,142 @@ class BrowserViewModelTest {
         db.close()
       }
     }
+
+  @Test
+  fun `search queries and sub-page visits record complete history while private tabs skip history`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = buildInMemoryDatabase(context)
+      try {
+        var now = 30_000L
+        val handles = mutableMapOf<BrowserTabId, FakeTabSessionHandle>()
+        val manager = BrowserSessionManager(sessionFactory = fakeSessionFactory(handles), clockMillis = { now })
+        val repo = RoomLocalBrowserRepository(db.bookmarkDao(), db.historyDao())
+        val viewModel =
+          BrowserViewModel(
+            sessionManager = manager,
+            localBrowserRepository = repo,
+            authSessionProvider = FakeAuthSessionProvider(),
+            clockMillis = { now },
+            ioDispatcher = testDispatcher,
+          )
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        assertTrue(viewModel.submitInput("kotlin compose"))
+        advanceUntilIdle()
+        val afterSearch = repo.observeHistoryForOwner(null).first()
+        assertEquals(1, afterSearch.size)
+        assertEquals("Búsqueda: kotlin compose", afterSearch.first().title)
+        assertTrue(afterSearch.first().url.contains("kotlin+compose"))
+
+        // Sub-page opened inside search results settles at partial progress (60%) without error
+        now += 6_000L
+        val tabId = viewModel.uiState.value.activeTabId!!
+        handles.getValue(tabId).emit(
+          url = "https://developer.android.com/compose",
+          title = "Jetpack Compose",
+          isLoading = false,
+          progress = 60,
+        )
+        advanceUntilIdle()
+        val afterSubPage = repo.observeHistoryForOwner(null).first()
+        assertEquals(2, afterSubPage.size)
+        assertTrue(afterSubPage.any { it.url == "https://developer.android.com/compose" })
+
+        // Private mode search does not write to history
+        viewModel.openNewTab(isPrivate = true)
+        advanceUntilIdle()
+        now += 6_000L
+        assertTrue(viewModel.submitInput("private query"))
+        advanceUntilIdle()
+        assertEquals(2, repo.observeHistoryForOwner(null).first().size)
+
+        collectJob.cancel()
+      } finally {
+        db.close()
+      }
+    }
+
+  @Test
+  fun `translateCurrentPage uses Google Translate web proxy and restoreOriginalLanguage reloads origin`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = buildInMemoryDatabase(context)
+      try {
+        val handles = mutableMapOf<BrowserTabId, FakeTabSessionHandle>()
+        val manager = BrowserSessionManager(sessionFactory = fakeSessionFactory(handles))
+        val viewModel =
+          BrowserViewModel(
+            sessionManager = manager,
+            localBrowserRepository = RoomLocalBrowserRepository(db.bookmarkDao(), db.historyDao()),
+            authSessionProvider = FakeAuthSessionProvider(),
+            ioDispatcher = testDispatcher,
+          )
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        assertTrue(viewModel.submitInput("https://veyra.dev/docs"))
+        advanceUntilIdle()
+        val tabId = viewModel.uiState.value.activeTabId!!
+        handles.getValue(tabId).emit(
+          url = "https://veyra.dev/docs",
+          title = "Veyra Docs",
+          isLoading = false,
+          progress = 100,
+        )
+        advanceUntilIdle()
+
+        viewModel.translateCurrentPage("en")
+        advanceUntilIdle()
+        val translatedUrl = handles.getValue(tabId).state.value.url
+        assertTrue(translatedUrl.startsWith("https://translate.google.com/translate?"))
+        assertTrue(translatedUrl.contains("tl=en"))
+        assertTrue(translatedUrl.contains("veyra.dev"))
+
+        viewModel.restoreOriginalLanguage()
+        advanceUntilIdle()
+        assertEquals("https://veyra.dev/docs", handles.getValue(tabId).state.value.url)
+
+        collectJob.cancel()
+      } finally {
+        db.close()
+      }
+    }
+
+  @Test
+  fun `ultra optimization disables visual extras and restores exact prior preferences when disabled`() {
+    val customPrefs =
+      BrowserPreferences(
+        animationsEnabled = true,
+        compactMode = true,
+        autoHideToolbar = true,
+        omniboxSwipeSwitchTabs = true,
+        omniboxSwipeDownOpensTabs = true,
+        swipeBottomBarSwitchTabs = true,
+        searchSuggestionsEnabled = true,
+        historySuggestionsEnabled = true,
+        showHomeBrandMark = true,
+        showHomeQuickActions = true,
+        showHomeFavorites = true,
+        showTabSearchBar = true,
+        tabGridColumns = 2,
+        blockPopups = true,
+        trackingProtectionMode = "STRICT",
+        surfaceStyleKey = VeyraSurfaceStyle.HAIRLINE.name,
+      )
+
+    val optimized = customPrefs.withUltraOptimization(true)
+    assertTrue(optimized.ultraOptimizationEnabled)
+    assertFalse(optimized.animationsEnabled)
+    assertFalse(optimized.searchSuggestionsEnabled)
+    assertFalse(optimized.historySuggestionsEnabled)
+    assertEquals("STANDARD", optimized.trackingProtectionMode)
+    assertEquals(VeyraSurfaceStyle.FLAT.name, optimized.surfaceStyleKey)
+    assertNotNull(optimized.ultraOptimizationBackup)
+
+    val restored = optimized.withUltraOptimization(false)
+    assertFalse(restored.ultraOptimizationEnabled)
+    assertEquals(customPrefs, restored)
+  }
 
   @Test
   fun `home omnibox rejects invalid scheme and opens active tabs`() {

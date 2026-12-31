@@ -6,16 +6,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -38,7 +42,14 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+    }
     captureIncomingViewIntent(intent)
 
     val container = (application as VeyraApplication).container
@@ -123,6 +134,34 @@ class MainActivity : ComponentActivity() {
       val cornerStyle =
         VeyraCornerStyle.entries.firstOrNull { it.name == prefs.cornerStyleKey }
           ?: VeyraCornerStyle.BALANCED
+      val isDarkTheme =
+        when (themeMode) {
+          VeyraThemeMode.LIGHT -> false
+          VeyraThemeMode.DARK -> true
+          VeyraThemeMode.SYSTEM -> isSystemInDarkTheme()
+        }
+
+      LaunchedEffect(isDarkTheme) {
+        enableEdgeToEdge(
+          statusBarStyle =
+            if (isDarkTheme) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+          navigationBarStyle =
+            if (isDarkTheme) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          window.isStatusBarContrastEnforced = false
+          window.isNavigationBarContrastEnforced = false
+        }
+      }
+
+      LaunchedEffect(Unit) {
+        withFrameNanos { }
+        if (!Build.FINGERPRINT.contains("robolectric", ignoreCase = true)) {
+          runCatching { container.geckoRuntimeProvider.getOrCreateRuntime() }
+        }
+      }
 
       VeyraTheme(
         themeMode = themeMode,
@@ -136,13 +175,15 @@ class MainActivity : ComponentActivity() {
       ) {
         Scaffold(
           modifier = Modifier.fillMaxSize(),
-          containerColor = Color.Transparent,
+          containerColor = MaterialTheme.colorScheme.background,
         ) { innerPadding ->
           VeyraNavHost(
             uiState = uiState,
             browserUiState = browserUiState,
             themeMode = themeMode,
             animationsEnabled = prefs.animationsEnabled,
+            onPrewarmSession = browserViewModel::prewarmBrowserSession,
+            onToggleUltraOptimization = browserViewModel::setUltraOptimizationEnabled,
             onCycleThemeMode = {
               val next =
                 when (themeMode) {

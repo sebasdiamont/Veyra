@@ -24,6 +24,7 @@ import com.sebasdiamont.veyra.core.sync.AuthSessionState
 import com.sebasdiamont.veyra.core.sync.CloudSyncGateway
 import com.sebasdiamont.veyra.core.sync.ConnectivityMonitor
 import com.sebasdiamont.veyra.core.sync.SyncStatus
+import com.sebasdiamont.veyra.feature.home.AccountScreen
 import com.sebasdiamont.veyra.feature.home.HomeScreen
 import com.sebasdiamont.veyra.feature.home.HomeViewModel
 import kotlinx.coroutines.Dispatchers
@@ -95,11 +96,8 @@ class SyncStatusUiTest {
         composeTestRule.setContent {
           val state by viewModel.uiState.collectAsStateWithLifecycle()
           VeyraTheme(themeMode = VeyraThemeMode.LIGHT) {
-            HomeScreen(
+            AccountScreen(
               uiState = state,
-              themeMode = VeyraThemeMode.LIGHT,
-              onCycleThemeMode = {},
-              onOpenArchitecture = {},
               onRequestSync = { viewModel.requestSync() },
             )
           }

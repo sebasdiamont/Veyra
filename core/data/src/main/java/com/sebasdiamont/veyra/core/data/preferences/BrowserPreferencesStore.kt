@@ -80,7 +80,8 @@ enum class BrowserShortcutId(
   READER_MODE("Modo lector", "Lector"),
   TRANSLATE("Traducir página", "Traducir"),
   SAVE_READING_LIST("Lista de lectura", "Lectura"),
-  LIBRARY("Historial y biblioteca", "Historial"),
+  HISTORY("Historial", "Historial"),
+  LIBRARY("Biblioteca", "Biblioteca"),
   DOWNLOADS("Descargas", "Descargas"),
   PRIVACY("Privacidad y seguridad", "Escudo"),
   SITE_INFO("Certificado y HTTPS", "HTTPS"),
@@ -88,6 +89,9 @@ enum class BrowserShortcutId(
   TOGGLE_THEME("Alternar tema", "Tema"),
   SETTINGS("Ajustes", "Ajustes"),
   ;
+
+  val isEssentialInMenu: Boolean
+    get() = this == SETTINGS
 
   companion object {
     const val MAX_BAR_ICONS_WITH_OMNIBOX = 7
@@ -103,6 +107,7 @@ enum class BrowserShortcutId(
       listOf(
         NEW_TAB,
         NEW_PRIVATE_TAB,
+        HISTORY,
         COPY_URL,
         SHARE,
         ADD_BOOKMARK,
@@ -131,10 +136,12 @@ enum class BrowserShortcutId(
 
     fun decodeMenuList(raw: String?): List<BrowserShortcutId> {
       if (raw == null) return DEFAULT_MENU_ITEMS
-      if (raw.isBlank()) return emptyList()
-      return raw.split(",")
-        .mapNotNull { token -> entries.firstOrNull { it.name == token.trim() && it.allowsMenu } }
-        .distinct()
+      if (raw.isBlank()) return listOf(SETTINGS)
+      val decoded =
+        raw.split(",")
+          .mapNotNull { token -> entries.firstOrNull { it.name == token.trim() && it.allowsMenu } }
+          .distinct()
+      return if (SETTINGS in decoded) decoded else decoded + SETTINGS
     }
   }
 }
@@ -190,7 +197,84 @@ data class BrowserPreferences(
   val readerWidthDp: Int = 620,
   val readerTheme: ReaderThemeMode = ReaderThemeMode.DARK,
   val translationTargetLang: String = "es",
-)
+  val ultraOptimizationEnabled: Boolean = false,
+  val ultraOptimizationBackup: String = "",
+) {
+  /**
+   * Toggles "Ultra optimización": when enabled, snapshots visual & non-essential settings before
+   * switching to maximum-speed defaults; when disabled, restores every prior setting cleanly.
+   */
+  fun withUltraOptimization(enabled: Boolean): BrowserPreferences {
+    if (enabled == ultraOptimizationEnabled) return this
+    return if (enabled) {
+      val snapshot =
+        listOf(
+          "anim=$animationsEnabled",
+          "searchSug=$searchSuggestionsEnabled",
+          "histSug=$historySuggestionsEnabled",
+          "compact=$compactMode",
+          "autoHide=$autoHideToolbar",
+          "swipeBottom=$swipeBottomBarSwitchTabs",
+          "swipeOmni=$omniboxSwipeSwitchTabs",
+          "swipeDown=$omniboxSwipeDownOpensTabs",
+          "tabSearch=$showTabSearchBar",
+          "homeBrand=$showHomeBrandMark",
+          "homeActions=$showHomeQuickActions",
+          "homeFavs=$showHomeFavorites",
+          "tracking=$trackingProtectionMode",
+          "popups=$blockPopups",
+          "surface=$surfaceStyleKey",
+        ).joinToString(";")
+      copy(
+        ultraOptimizationEnabled = true,
+        ultraOptimizationBackup = snapshot,
+        animationsEnabled = false,
+        searchSuggestionsEnabled = false,
+        historySuggestionsEnabled = false,
+        compactMode = true,
+        autoHideToolbar = false,
+        swipeBottomBarSwitchTabs = false,
+        omniboxSwipeSwitchTabs = false,
+        omniboxSwipeDownOpensTabs = false,
+        showTabSearchBar = false,
+        showHomeBrandMark = false,
+        showHomeQuickActions = false,
+        showHomeFavorites = false,
+        trackingProtectionMode = "STRICT",
+        blockPopups = true,
+        surfaceStyleKey = "FLAT",
+      )
+    } else {
+      val parsed =
+        ultraOptimizationBackup
+          .split(";")
+          .mapNotNull { entry ->
+            val idx = entry.indexOf('=')
+            if (idx <= 0) null else entry.substring(0, idx) to entry.substring(idx + 1)
+          }
+          .toMap()
+      copy(
+        ultraOptimizationEnabled = false,
+        ultraOptimizationBackup = "",
+        animationsEnabled = parsed["anim"]?.toBooleanStrictOrNull() ?: true,
+        searchSuggestionsEnabled = parsed["searchSug"]?.toBooleanStrictOrNull() ?: true,
+        historySuggestionsEnabled = parsed["histSug"]?.toBooleanStrictOrNull() ?: true,
+        compactMode = parsed["compact"]?.toBooleanStrictOrNull() ?: false,
+        autoHideToolbar = parsed["autoHide"]?.toBooleanStrictOrNull() ?: false,
+        swipeBottomBarSwitchTabs = parsed["swipeBottom"]?.toBooleanStrictOrNull() ?: true,
+        omniboxSwipeSwitchTabs = parsed["swipeOmni"]?.toBooleanStrictOrNull() ?: true,
+        omniboxSwipeDownOpensTabs = parsed["swipeDown"]?.toBooleanStrictOrNull() ?: true,
+        showTabSearchBar = parsed["tabSearch"]?.toBooleanStrictOrNull() ?: true,
+        showHomeBrandMark = parsed["homeBrand"]?.toBooleanStrictOrNull() ?: true,
+        showHomeQuickActions = parsed["homeActions"]?.toBooleanStrictOrNull() ?: true,
+        showHomeFavorites = parsed["homeFavs"]?.toBooleanStrictOrNull() ?: true,
+        trackingProtectionMode = parsed["tracking"]?.takeIf { it.isNotBlank() } ?: "STANDARD",
+        blockPopups = parsed["popups"]?.toBooleanStrictOrNull() ?: true,
+        surfaceStyleKey = parsed["surface"]?.takeIf { it.isNotBlank() } ?: "HAIRLINE",
+      )
+    }
+  }
+}
 
 interface BrowserPreferencesStore {
   val preferences: Flow<BrowserPreferences>
@@ -270,6 +354,8 @@ class DataStoreBrowserPreferencesStore(
       mutable[KEY_READER_WIDTH] = updated.readerWidthDp.coerceIn(320, 820)
       mutable[KEY_READER_THEME] = updated.readerTheme.name
       mutable[KEY_TRANSLATION_LANG] = updated.translationTargetLang
+      mutable[KEY_ULTRA_OPTIMIZATION_ENABLED] = updated.ultraOptimizationEnabled
+      mutable[KEY_ULTRA_OPTIMIZATION_BACKUP] = updated.ultraOptimizationBackup
     }
   }
 
@@ -296,7 +382,10 @@ class DataStoreBrowserPreferencesStore(
         bottom = bottom + BrowserShortcutId.OVERFLOW_MENU
       }
     }
-    val menu = prefs.menuItems.filter { it.allowsMenu }.distinct()
+    var menu = prefs.menuItems.filter { it.allowsMenu }.distinct()
+    if (BrowserShortcutId.SETTINGS !in menu) {
+      menu = menu + BrowserShortcutId.SETTINGS
+    }
     return prefs.copy(
       topBarItems = top,
       bottomBarItems = bottom,
@@ -426,6 +515,8 @@ class DataStoreBrowserPreferencesStore(
             ReaderThemeMode.entries.firstOrNull { it.name == raw }
           } ?: ReaderThemeMode.DARK,
         translationTargetLang = this[KEY_TRANSLATION_LANG] ?: "es",
+        ultraOptimizationEnabled = this[KEY_ULTRA_OPTIMIZATION_ENABLED] ?: false,
+        ultraOptimizationBackup = this[KEY_ULTRA_OPTIMIZATION_BACKUP] ?: "",
       )
     )
   }
@@ -485,5 +576,7 @@ class DataStoreBrowserPreferencesStore(
     private val KEY_READER_WIDTH = intPreferencesKey("reader_width_dp")
     private val KEY_READER_THEME = stringPreferencesKey("reader_theme")
     private val KEY_TRANSLATION_LANG = stringPreferencesKey("translation_target_lang")
+    private val KEY_ULTRA_OPTIMIZATION_ENABLED = booleanPreferencesKey("ultra_optimization_enabled")
+    private val KEY_ULTRA_OPTIMIZATION_BACKUP = stringPreferencesKey("ultra_optimization_backup")
   }
 }

@@ -113,6 +113,7 @@ fun BrowserTabsOverviewSheet(
   gridColumns: Int = 2,
   showSearchBar: Boolean = true,
   controlsAtBottom: Boolean = false,
+  ultraOptimizationEnabled: Boolean = false,
   onUpdateTabViewPrefs: (columns: Int?, showSearch: Boolean?, controlsBottom: Boolean?) -> Unit = { _, _, _ -> },
   thumbnailProvider: (BrowserTabId) -> Bitmap?,
   onSelectTab: (BrowserTabId) -> Unit,
@@ -607,7 +608,10 @@ fun BrowserTabsOverviewSheet(
               isDark = isDark || isPrivateView,
               groups = groups,
               groupColor = tab.groupId?.let { groupsById[it]?.color?.toComposeColor() },
-              thumbnail = remember(tab.id, thumbnailsVersion) { thumbnailProvider(tab.id) },
+              thumbnail =
+                if (ultraOptimizationEnabled) null
+                else remember(tab.id, thumbnailsVersion) { thumbnailProvider(tab.id) },
+              ultraOptimizationEnabled = ultraOptimizationEnabled,
               onSelect = { onSelectTab(tab.id) },
               onClose = { onCloseTab(tab.id) },
               onCloseOthers = { onCloseOtherTabs(tab.id) },
@@ -664,6 +668,7 @@ private fun ChromeTabCard(
   groups: List<TabGroup>,
   groupColor: Color?,
   thumbnail: Bitmap?,
+  ultraOptimizationEnabled: Boolean = false,
   onSelect: () -> Unit,
   onClose: () -> Unit,
   onCloseOthers: () -> Unit,
@@ -697,11 +702,16 @@ private fun ChromeTabCard(
     if (tab.isPrivate) Color(0xFF8C6FE8) else tabAccentColor(domain)
   }
 
-  val scale by animateFloatAsState(
-    targetValue = if (isActive) 1.0f else 0.975f,
-    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-    label = "tab_card_scale",
-  )
+  val scale by
+    if (ultraOptimizationEnabled) {
+      remember { mutableStateOf(1f) }
+    } else {
+      animateFloatAsState(
+        targetValue = if (isActive) 1.0f else 0.975f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "tab_card_scale",
+      )
+    }
 
   Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
     Surface(

@@ -75,6 +75,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -194,6 +195,7 @@ fun BrowserScreen(
   onMarkToolbarTutorialSeen: () -> Unit = {},
   onUpdateTabSwitcherPrefs: (columns: Int?, showSearch: Boolean?, controlsBottom: Boolean?) -> Unit = { _, _, _ -> },
   onOpenLibrary: () -> Unit = {},
+  onOpenHistory: () -> Unit = {},
   onOpenDownloads: () -> Unit = {},
   onOpenPrivacy: () -> Unit = {},
   onOpenSettings: () -> Unit = {},
@@ -249,7 +251,8 @@ fun BrowserScreen(
   val captureCurrentThumbnail: () -> Unit = {
     val tab = activeTab
     if (
-      tab != null && tab.error == null &&
+      !prefs.ultraOptimizationEnabled &&
+        tab != null && tab.error == null &&
         tab.url.isNotBlank() && tab.url != UrlInputParser.ABOUT_BLANK
     ) {
       captureScaledThumbnail(geckoViewRef, tab.id, coroutineScope, onStoreThumbnail)
@@ -312,6 +315,7 @@ fun BrowserScreen(
         showTranslationSheet = true
       }
       BrowserShortcutId.SAVE_READING_LIST -> onSaveCurrentPageToReadingList()
+      BrowserShortcutId.HISTORY -> onOpenHistory()
       BrowserShortcutId.LIBRARY -> onOpenLibrary()
       BrowserShortcutId.DOWNLOADS -> onOpenDownloads()
       BrowserShortcutId.PRIVACY -> onOpenPrivacy()
@@ -331,43 +335,50 @@ fun BrowserScreen(
   val omniboxInBottom = BrowserShortcutId.OMNIBOX in bottomItems
   val overflowInBottom = BrowserShortcutId.OVERFLOW_MENU in bottomItems
 
-  BackHandler(
-    enabled =
-      editState.isEditMode ||
-        showOverflowMenu ||
-        showTabsSheet ||
-        showBookmarksSheet ||
-        showExtensionsSheet ||
-        showTranslationSheet ||
-        showSecurityDialog ||
-        uiState.readerState.isOpen ||
-        showFindBar ||
-        isOmniboxFocused ||
-        uiState.canGoBackActiveTab,
-  ) {
+  val latestCanGoBack by rememberUpdatedState(uiState.canGoBackActiveTab)
+  val latestIsEditMode by rememberUpdatedState(editState.isEditMode)
+  val latestShowTutorial by rememberUpdatedState(editState.showTutorial)
+  val latestShowOverflowMenu by rememberUpdatedState(showOverflowMenu)
+  val latestShowTabsSheet by rememberUpdatedState(showTabsSheet)
+  val latestShowBookmarksSheet by rememberUpdatedState(showBookmarksSheet)
+  val latestShowExtensionsSheet by rememberUpdatedState(showExtensionsSheet)
+  val latestShowTranslationSheet by rememberUpdatedState(showTranslationSheet)
+  val latestShowSecurityDialog by rememberUpdatedState(showSecurityDialog)
+  val latestReaderOpen by rememberUpdatedState(uiState.readerState.isOpen)
+  val latestShowFindBar by rememberUpdatedState(showFindBar)
+  val latestOmniboxFocused by rememberUpdatedState(isOmniboxFocused)
+  val latestOnMarkTutorialSeen by rememberUpdatedState(onMarkToolbarTutorialSeen)
+  val latestOnCloseReaderMode by rememberUpdatedState(onCloseReaderMode)
+  val latestOnClearFindInPage by rememberUpdatedState(onClearFindInPage)
+  val latestOnOmniboxQueryChange by rememberUpdatedState(onOmniboxQueryChange)
+  val latestOnGoBack by rememberUpdatedState(onGoBack)
+  val latestOnNavigateHome by rememberUpdatedState(onNavigateHome)
+
+  BackHandler(enabled = true) {
     when {
-      editState.showTutorial -> {
+      latestShowTutorial -> {
         editState.showTutorial = false
-        onMarkToolbarTutorialSeen()
+        latestOnMarkTutorialSeen()
       }
-      editState.isEditMode -> editState.exitEditMode()
-      showOverflowMenu -> showOverflowMenu = false
-      showTabsSheet -> showTabsSheet = false
-      showBookmarksSheet -> showBookmarksSheet = false
-      showExtensionsSheet -> showExtensionsSheet = false
-      showTranslationSheet -> showTranslationSheet = false
-      showSecurityDialog -> showSecurityDialog = false
-      uiState.readerState.isOpen -> onCloseReaderMode()
-      showFindBar -> {
+      latestIsEditMode -> editState.exitEditMode()
+      latestShowOverflowMenu -> showOverflowMenu = false
+      latestShowTabsSheet -> showTabsSheet = false
+      latestShowBookmarksSheet -> showBookmarksSheet = false
+      latestShowExtensionsSheet -> showExtensionsSheet = false
+      latestShowTranslationSheet -> showTranslationSheet = false
+      latestShowSecurityDialog -> showSecurityDialog = false
+      latestReaderOpen -> latestOnCloseReaderMode()
+      latestShowFindBar -> {
         showFindBar = false
-        onClearFindInPage()
+        latestOnClearFindInPage()
       }
-      isOmniboxFocused -> {
+      latestOmniboxFocused -> {
         isOmniboxFocused = false
-        onOmniboxQueryChange("")
+        latestOnOmniboxQueryChange("")
         focusManager.clearFocus()
       }
-      uiState.canGoBackActiveTab -> onGoBack()
+      latestCanGoBack -> latestOnGoBack()
+      else -> latestOnNavigateHome()
     }
   }
 
@@ -380,7 +391,14 @@ fun BrowserScreen(
     }
   }
 
-  LaunchedEffect(activeTab?.id, activeTab?.isLoading, activeTab?.progress, activeTab?.url) {
+  LaunchedEffect(
+    activeTab?.id,
+    activeTab?.isLoading,
+    activeTab?.progress,
+    activeTab?.url,
+    prefs.ultraOptimizationEnabled,
+  ) {
+    if (prefs.ultraOptimizationEnabled) return@LaunchedEffect
     val tab = activeTab ?: return@LaunchedEffect
     if (!tab.isLoading && tab.progress >= 100 && tab.error == null &&
       tab.url.isNotBlank() && tab.url != UrlInputParser.ABOUT_BLANK
@@ -977,6 +995,7 @@ fun BrowserScreen(
         gridColumns = prefs.tabGridColumns,
         showSearchBar = prefs.showTabSearchBar,
         controlsAtBottom = prefs.tabSwitcherControlsBottom,
+        ultraOptimizationEnabled = prefs.ultraOptimizationEnabled,
         onUpdateTabViewPrefs = onUpdateTabSwitcherPrefs,
         thumbnailProvider = thumbnailProvider,
         onSelectTab = { tabId ->
@@ -1356,7 +1375,7 @@ private fun OmniboxSuggestionsPanel(
 }
 
 @Composable
-private fun TabsCountBadge(
+internal fun TabsCountBadge(
   tabCount: Int,
   isPrivate: Boolean,
 ) {

@@ -124,6 +124,9 @@ object ToolbarLayoutEditor {
     if (fromZone != ToolbarZone.MENU && item.isRequired) {
       return ToolbarEditResult(prefs, "${item.label} es obligatorio y no se puede eliminar.")
     }
+    if (fromZone == ToolbarZone.MENU && item.isEssentialInMenu) {
+      return ToolbarEditResult(prefs, "${item.label} es esencial en el menú y no se puede eliminar.")
+    }
     return when (fromZone) {
       ToolbarZone.TOP ->
         ToolbarEditResult(syncLayoutFlag(prefs.copy(topBarItems = prefs.topBarItems.filterNot { it == item })))

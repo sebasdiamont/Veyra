@@ -71,6 +71,7 @@ fun DownloadsScreen(
   onRetry: (Long) -> Unit,
   onDelete: (Long) -> Unit,
   onClearHistory: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
 ) {
   val isDark = VeyraTheme.extendedColors.isDark
@@ -88,7 +89,7 @@ fun DownloadsScreen(
     }
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
       Column(modifier = Modifier.fillMaxSize().widthIn(max = 720.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),

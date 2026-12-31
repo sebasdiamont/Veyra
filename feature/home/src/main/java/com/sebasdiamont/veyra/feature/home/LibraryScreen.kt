@@ -90,6 +90,7 @@ fun LibraryScreen(
   onDeleteReadingListItem: (Long) -> Unit,
   onDeleteHistoryEntry: (Long) -> Unit,
   onClearHistory: (ClearDataRange) -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
 ) {
   var selectedTabIndex by remember { mutableIntStateOf(0) }
@@ -99,7 +100,7 @@ fun LibraryScreen(
   var showClearHistoryDialog by remember { mutableStateOf(false) }
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
       Column(modifier = Modifier.fillMaxSize().widthIn(max = 720.dp)) {
         // Header
         Row(

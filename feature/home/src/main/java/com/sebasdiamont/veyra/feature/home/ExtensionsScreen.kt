@@ -116,6 +116,7 @@ fun ExtensionsScreen(
   onOpenOptions: (String) -> Unit,
   onAnswerInstallPrompt: (allow: Boolean, allowInPrivate: Boolean) -> Unit,
   onDismissPopup: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
 ) {
   var showUrlDialog by remember { mutableStateOf(false) }
@@ -128,7 +129,7 @@ fun ExtensionsScreen(
   LaunchedEffect(Unit) { onRefresh() }
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
       Column(modifier = Modifier.fillMaxSize().widthIn(max = 720.dp)) {
         // Minimalist Top Bar
         Row(

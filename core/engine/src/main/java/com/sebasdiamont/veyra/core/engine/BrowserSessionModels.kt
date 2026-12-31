@@ -124,7 +124,7 @@ data class TranslationLanguageOption(
   val displayName: String,
 )
 
-/** Real on-device translation state exposed by GeckoView's TranslationsController. */
+/** Active page translation state for Chrome-style Google Translate and GeckoView integration. */
 data class PageTranslationState(
   val isOfferAvailable: Boolean = false,
   val isEngineSupported: Boolean = true,
@@ -132,6 +132,7 @@ data class PageTranslationState(
   val targetLang: String = "es",
   val isTranslated: Boolean = false,
   val isTranslating: Boolean = false,
+  val originalUrl: String? = null,
   val errorMessage: String? = null,
 )
 

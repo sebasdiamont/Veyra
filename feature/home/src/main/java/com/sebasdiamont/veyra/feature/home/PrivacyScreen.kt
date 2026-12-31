@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,6 +76,7 @@ fun PrivacyScreen(
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit,
   onRevokePermission: (origin: String, permissionKey: String) -> Unit,
   onClearBrowsingData: (BrowsingDataSelection, ClearDataRange) -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
 ) {
   var showClearDialog by remember { mutableStateOf(false) }
@@ -88,7 +90,7 @@ fun PrivacyScreen(
     else MaterialTheme.colorScheme.tertiary
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
       Column(
         modifier =
           Modifier.fillMaxSize()

@@ -120,17 +120,31 @@ class GeckoTabSessionController(
               nextUrl.isNotEmpty() &&
               nextUrl != current.error.uri &&
               nextUrl != UrlInputParser.ABOUT_BLANK
+          val nextIsTranslate = isGoogleTranslateProxyUrl(nextUrl)
+          val parsedTargetLang = parseGoogleTranslateTargetLang(nextUrl)
+          val preservedOrigin =
+            current.translation.originalUrl
+              ?: parseGoogleTranslateOriginUrl(nextUrl)
+              ?: current.url.takeIf { it.isNotBlank() && !isGoogleTranslateProxyUrl(it) }
+          val nextTranslation =
+            when {
+              nextIsTranslate ->
+                current.translation.copy(
+                  isTranslated = true,
+                  isTranslating = false,
+                  targetLang = parsedTargetLang ?: current.translation.targetLang,
+                  originalUrl = preservedOrigin,
+                  errorMessage = null,
+                )
+              changed -> PageTranslationState(targetLang = current.translation.targetLang)
+              else -> current.translation
+            }
           current.copy(
             url = nextUrl.ifEmpty { current.url },
             error = if (shouldClearError) null else current.error,
             blockedTrackersCount = if (changed) 0 else current.blockedTrackersCount,
             isReaderModeActive = if (changed) false else current.isReaderModeActive,
-            translation =
-              if (changed) {
-                PageTranslationState(targetLang = current.translation.targetLang)
-              } else {
-                current.translation
-              },
+            translation = nextTranslation,
           )
         }
       }
@@ -997,3 +1011,36 @@ private fun WebRequestError.toBrowserLoadError(uri: String?): BrowserLoadError {
     message = message,
   )
 }
+
+internal fun isGoogleTranslateProxyUrl(url: String): Boolean {
+  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+  val host = parsed.host?.lowercase().orEmpty()
+  val path = parsed.path?.lowercase().orEmpty()
+  return host.endsWith(".translate.goog") ||
+    ((host == "translate.google.com" || host == "translate.googleusercontent.com") &&
+      path.startsWith("/translate"))
+}
+
+internal fun parseGoogleTranslateTargetLang(url: String): String? {
+  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+  val query = parsed.rawQuery ?: return null
+  return parseQueryParam(query, "_x_tr_tl") ?: parseQueryParam(query, "tl")
+}
+
+internal fun parseGoogleTranslateOriginUrl(url: String): String? {
+  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+  val query = parsed.rawQuery ?: return null
+  val uParam = parseQueryParam(query, "u") ?: return null
+  return runCatching { URLDecoder.decode(uParam, StandardCharsets.UTF_8.name()) }.getOrNull()
+}
+
+private fun parseQueryParam(rawQuery: String, key: String): String? =
+  rawQuery.split("&").firstNotNullOfOrNull { pair ->
+    val idx = pair.indexOf('=')
+    if (idx <= 0) return@firstNotNullOfOrNull null
+    if (pair.substring(0, idx) == key) {
+      pair.substring(idx + 1).takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
+  }

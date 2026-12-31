@@ -598,7 +598,7 @@ fun TranslationSheet(
               if (detectedLang != null) {
                 "Idioma detectado: ${detectedLang.uppercase()}"
               } else {
-                "Traducción integrada de GeckoView (en dispositivo)"
+                "Traductor de Google (como en Google Chrome)"
               },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

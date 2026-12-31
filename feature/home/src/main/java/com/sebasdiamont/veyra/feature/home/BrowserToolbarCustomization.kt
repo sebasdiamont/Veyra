@@ -162,7 +162,8 @@ fun BrowserShortcutId.iconVector(isLoading: Boolean = false, isBookmarked: Boole
     BrowserShortcutId.READER_MODE -> Icons.AutoMirrored.Outlined.MenuBook
     BrowserShortcutId.TRANSLATE -> Icons.Outlined.Translate
     BrowserShortcutId.SAVE_READING_LIST -> Icons.AutoMirrored.Outlined.MenuBook
-    BrowserShortcutId.LIBRARY -> Icons.Outlined.History
+    BrowserShortcutId.HISTORY -> Icons.Outlined.History
+    BrowserShortcutId.LIBRARY -> Icons.Outlined.Bookmarks
     BrowserShortcutId.DOWNLOADS -> Icons.Outlined.Download
     BrowserShortcutId.PRIVACY -> Icons.Outlined.Shield
     BrowserShortcutId.SITE_INFO -> Icons.Outlined.Lock
@@ -225,6 +226,12 @@ class BrowserEditModeState {
       selectedKey = key
       armedDeleteKey = null
       editHint = "${item.shortLabel} es obligatorio, pero puedes arrastrarlo entre arriba y abajo."
+      return
+    }
+    if (zone == ToolbarZone.MENU && item.isEssentialInMenu) {
+      selectedKey = key
+      armedDeleteKey = null
+      editHint = "${item.shortLabel} es esencial en el menú y no se puede eliminar."
       return
     }
     when {
@@ -1070,6 +1077,19 @@ fun BrowserEditModeCenterWorkspace(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                   )
+                  if (item.isEssentialInMenu) {
+                    Surface(
+                      shape = CircleShape,
+                      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    ) {
+                      Text(
+                        text = "Esencial",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                      )
+                    }
+                  }
                   IconButton(
                     onClick = { if (index > 0) onReorderMenu(index, index - 1) },
                     enabled = index > 0,
@@ -1097,8 +1117,8 @@ fun BrowserEditModeCenterWorkspace(
                 }
               }
 
-              // Two-tap revealed X badge on menu row
-              if (isArmedDelete) {
+              // Two-tap revealed X badge on non-essential menu row
+              if (isArmedDelete && !item.isEssentialInMenu) {
                 Surface(
                   onClick = {
                     editState.clearSelection()
@@ -1117,6 +1137,68 @@ fun BrowserEditModeCenterWorkspace(
                   Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Close, contentDescription = "Quitar del menú", modifier = Modifier.size(14.dp))
                   }
+                }
+              }
+            }
+          }
+
+          val availableToAddInMenu =
+            BrowserShortcutId.entries.filter { it.allowsMenu && it !in preferences.menuItems }
+          if (availableToAddInMenu.isNotEmpty()) {
+            item(key = "menu_add_section_header") {
+              Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp)) {
+                HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                Text(
+                  text = "Agregar al menú (⋮)",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+            itemsIndexed(
+              items = availableToAddInMenu,
+              key = { _, shortcut -> "add_menu_${shortcut.name}" },
+            ) { _, shortcut ->
+              Surface(
+                onClick = {
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  onAddShortcut(shortcut, ToolbarZone.MENU, null)
+                },
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Transparent,
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .veyraMinimalSurface(cornerRadius = 16.dp)
+                    .testTag("menu_add_item_${shortcut.name.lowercase()}"),
+              ) {
+                Row(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .heightIn(min = 48.dp)
+                      .padding(horizontal = 12.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Icon(
+                    imageVector = shortcut.iconVector(),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Text(
+                    text = shortcut.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                  Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Agregar ${shortcut.label} al menú",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                  )
                 }
               }
             }
