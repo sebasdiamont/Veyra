@@ -21,6 +21,19 @@ android {
     versionName = "0.1.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    // Optional ABI selector: pass -PtargetAbi=arm64-v8a for phone-only APKs, or -PtargetAbi=all.
+    // Default keeps arm64-v8a + x86_64 (drops legacy 32-bit armeabi-v7a, saving ~142 MB).
+    val targetAbi = providers.gradleProperty("targetAbi").orNull?.trim().orEmpty()
+    val resolvedAbis =
+      when {
+        targetAbi.equals("all", ignoreCase = true) -> listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        targetAbi.isNotEmpty() -> targetAbi.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        else -> listOf("arm64-v8a", "x86_64")
+      }
+    ndk {
+      abiFilters.addAll(resolvedAbis)
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -44,7 +57,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -63,6 +77,12 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+  }
+  packaging {
+    jniLibs {
+      // Compress GeckoView's huge native libraries inside the APK (cuts download size ~58%).
+      useLegacyPackaging = true
+    }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
