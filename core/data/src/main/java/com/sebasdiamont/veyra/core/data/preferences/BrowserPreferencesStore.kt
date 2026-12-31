@@ -14,6 +14,8 @@ import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.veyraPrefsDataStore: DataStore<Preferences> by
   preferencesDataStore(name = "veyra_browser_prefs")
@@ -146,6 +148,47 @@ enum class BrowserShortcutId(
   }
 }
 
+/** Custom user-authored shortcut displayed and ordered on the Home screen. */
+data class HomeShortcutItem(
+  val id: String,
+  val title: String,
+  val url: String,
+) {
+  companion object {
+    fun encodeList(items: List<HomeShortcutItem>): String {
+      if (items.isEmpty()) return "[]"
+      val array = JSONArray()
+      items.forEach { item ->
+        val obj =
+          JSONObject().apply {
+            put("id", item.id)
+            put("title", item.title)
+            put("url", item.url)
+          }
+        array.put(obj)
+      }
+      return array.toString()
+    }
+
+    fun decodeList(raw: String?): List<HomeShortcutItem> {
+      if (raw.isNullOrBlank()) return emptyList()
+      return runCatching {
+        val array = JSONArray(raw)
+        buildList {
+          for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val url = obj.optString("url").trim()
+            if (url.isBlank()) continue
+            val id = obj.optString("id").trim().ifBlank { "sc_${i}_${url.hashCode()}" }
+            val title = obj.optString("title").trim().ifBlank { url }
+            add(HomeShortcutItem(id = id, title = title, url = url))
+          }
+        }
+      }.getOrDefault(emptyList())
+    }
+  }
+}
+
 data class BrowserPreferences(
   val searchEngineKey: String = "GOOGLE",
   val customSearchTemplate: String = "",
@@ -199,6 +242,7 @@ data class BrowserPreferences(
   val translationTargetLang: String = "es",
   val ultraOptimizationEnabled: Boolean = false,
   val ultraOptimizationBackup: String = "",
+  val homeShortcuts: List<HomeShortcutItem> = emptyList(),
 ) {
   /**
    * Toggles "Ultra optimización": when enabled, snapshots visual & non-essential settings before
@@ -356,6 +400,7 @@ class DataStoreBrowserPreferencesStore(
       mutable[KEY_TRANSLATION_LANG] = updated.translationTargetLang
       mutable[KEY_ULTRA_OPTIMIZATION_ENABLED] = updated.ultraOptimizationEnabled
       mutable[KEY_ULTRA_OPTIMIZATION_BACKUP] = updated.ultraOptimizationBackup
+      mutable[KEY_HOME_SHORTCUTS] = HomeShortcutItem.encodeList(updated.homeShortcuts)
     }
   }
 
@@ -517,6 +562,7 @@ class DataStoreBrowserPreferencesStore(
         translationTargetLang = this[KEY_TRANSLATION_LANG] ?: "es",
         ultraOptimizationEnabled = this[KEY_ULTRA_OPTIMIZATION_ENABLED] ?: false,
         ultraOptimizationBackup = this[KEY_ULTRA_OPTIMIZATION_BACKUP] ?: "",
+        homeShortcuts = HomeShortcutItem.decodeList(this[KEY_HOME_SHORTCUTS]),
       )
     )
   }
@@ -578,5 +624,6 @@ class DataStoreBrowserPreferencesStore(
     private val KEY_TRANSLATION_LANG = stringPreferencesKey("translation_target_lang")
     private val KEY_ULTRA_OPTIMIZATION_ENABLED = booleanPreferencesKey("ultra_optimization_enabled")
     private val KEY_ULTRA_OPTIMIZATION_BACKUP = stringPreferencesKey("ultra_optimization_backup")
+    private val KEY_HOME_SHORTCUTS = stringPreferencesKey("home_custom_shortcuts")
   }
 }

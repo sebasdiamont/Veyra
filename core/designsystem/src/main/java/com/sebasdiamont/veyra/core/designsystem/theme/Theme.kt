@@ -220,56 +220,66 @@ fun VeyraTheme(
       VeyraLightColorScheme
     }
 
-  val colorScheme = baseScheme.withAccent(accentPalette, useDark)
+  val colorScheme =
+    androidx.compose.runtime.remember(baseScheme, accentPalette, useDark) {
+      baseScheme.withAccent(accentPalette, useDark)
+    }
   val extendedColors =
-    if (useDark) {
-      VeyraExtendedColors(
-        glowPrimary = colorScheme.primary.copy(alpha = 0.08f),
-        glowSecondary = VeyraDarkGlowSecondary,
-        isDark = true,
-        animationsEnabled = animationsEnabled,
-      )
-    } else {
-      VeyraExtendedColors(
-        glowPrimary = colorScheme.primary.copy(alpha = 0.06f),
-        glowSecondary = VeyraLightGlowSecondary,
-        isDark = false,
-        animationsEnabled = animationsEnabled,
-      )
+    androidx.compose.runtime.remember(useDark, colorScheme.primary, animationsEnabled) {
+      if (useDark) {
+        VeyraExtendedColors(
+          glowPrimary = colorScheme.primary.copy(alpha = 0.08f),
+          glowSecondary = VeyraDarkGlowSecondary,
+          isDark = true,
+          animationsEnabled = animationsEnabled,
+        )
+      } else {
+        VeyraExtendedColors(
+          glowPrimary = colorScheme.primary.copy(alpha = 0.06f),
+          glowSecondary = VeyraLightGlowSecondary,
+          isDark = false,
+          animationsEnabled = animationsEnabled,
+        )
+      }
     }
 
   val uiStyle =
-    VeyraUiStyle(
-      surfaceStyle = surfaceStyle,
-      cornerStyle = cornerStyle,
-      compactMode = compactMode,
-      amoledBlack = amoledBlack && useDark,
-    )
+    androidx.compose.runtime.remember(surfaceStyle, cornerStyle, compactMode, amoledBlack, useDark) {
+      VeyraUiStyle(
+        surfaceStyle = surfaceStyle,
+        cornerStyle = cornerStyle,
+        compactMode = compactMode,
+        amoledBlack = amoledBlack && useDark,
+      )
+    }
 
   val shapes =
-    when (cornerStyle) {
-      VeyraCornerStyle.SHARP ->
-        Shapes(
-          extraSmall = RoundedCornerShape(4.dp),
-          small = RoundedCornerShape(6.dp),
-          medium = RoundedCornerShape(10.dp),
-          large = RoundedCornerShape(14.dp),
-          extraLarge = RoundedCornerShape(18.dp),
-        )
-      VeyraCornerStyle.BALANCED -> VeyraShapes
-      VeyraCornerStyle.PILL ->
-        Shapes(
-          extraSmall = RoundedCornerShape(10.dp),
-          small = RoundedCornerShape(14.dp),
-          medium = RoundedCornerShape(22.dp),
-          large = RoundedCornerShape(28.dp),
-          extraLarge = RoundedCornerShape(36.dp),
-        )
+    androidx.compose.runtime.remember(cornerStyle) {
+      when (cornerStyle) {
+        VeyraCornerStyle.SHARP ->
+          Shapes(
+            extraSmall = RoundedCornerShape(4.dp),
+            small = RoundedCornerShape(6.dp),
+            medium = RoundedCornerShape(10.dp),
+            large = RoundedCornerShape(14.dp),
+            extraLarge = RoundedCornerShape(18.dp),
+          )
+        VeyraCornerStyle.BALANCED -> VeyraShapes
+        VeyraCornerStyle.PILL ->
+          Shapes(
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(22.dp),
+            large = RoundedCornerShape(28.dp),
+            extraLarge = RoundedCornerShape(36.dp),
+          )
+      }
     }
 
   val view = LocalView.current
+  val bgArgb = colorScheme.background.toArgb()
   if (!view.isInEditMode) {
-    SideEffect {
+    androidx.compose.runtime.LaunchedEffect(view, useDark, bgArgb) {
       val window = (view.context as? Activity)?.window
       if (window != null) {
         @Suppress("DEPRECATION")
@@ -280,7 +290,7 @@ fun VeyraTheme(
           window.isStatusBarContrastEnforced = false
           window.isNavigationBarContrastEnforced = false
         }
-        window.setBackgroundDrawable(ColorDrawable(colorScheme.background.toArgb()))
+        window.setBackgroundDrawable(ColorDrawable(bgArgb))
         val insetsController = WindowCompat.getInsetsController(window, view)
         insetsController.isAppearanceLightStatusBars = !useDark
         insetsController.isAppearanceLightNavigationBars = !useDark
@@ -289,11 +299,14 @@ fun VeyraTheme(
   }
 
   val baseDensity = LocalDensity.current
+  val clampedScale = uiFontScale.coerceIn(0.85f, 1.3f)
   val scaledDensity =
-    Density(
-      density = baseDensity.density,
-      fontScale = (baseDensity.fontScale * uiFontScale.coerceIn(0.85f, 1.3f)),
-    )
+    androidx.compose.runtime.remember(baseDensity.density, baseDensity.fontScale, clampedScale) {
+      Density(
+        density = baseDensity.density,
+        fontScale = (baseDensity.fontScale * clampedScale),
+      )
+    }
 
   CompositionLocalProvider(
     LocalVeyraExtendedColors provides extendedColors,

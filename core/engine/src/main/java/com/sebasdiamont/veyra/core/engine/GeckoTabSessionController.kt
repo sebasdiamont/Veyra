@@ -103,6 +103,12 @@ class GeckoTabSessionController(
   private var lastEmittedProgress: Int = -1
   private var hibernated: Boolean = false
   private var hasScheduledTimers: Boolean = false
+  private var hasScheduledTranslationTimer: Boolean = false
+  private var geckoCanGoBack: Boolean = false
+  private var geckoCanGoForward: Boolean = false
+  private val internalBackStack = ArrayDeque<String>()
+  private val internalForwardStack = ArrayDeque<String>()
+  private var isInternalHistoryNavigation: Boolean = false
   private val mainHandler: Handler by lazy(LazyThreadSafetyMode.NONE) {
     Handler(Looper.getMainLooper())
   }
@@ -118,6 +124,21 @@ class GeckoTabSessionController(
     if (closed) return@Runnable
     if (_state.value.isLoading) {
       updateState { it.copy(isLoading = false, blockedTrackersCount = blockedTrackerCount) }
+    }
+  }
+  private val translationWatchdogRunnable = Runnable {
+    hasScheduledTranslationTimer = false
+    if (closed) return@Runnable
+    if (_state.value.translation.isTranslating) {
+      updateState {
+        it.copy(
+          translation =
+            it.translation.copy(
+              isTranslating = false,
+              errorMessage = "La traducción tardó demasiado. Verifica tu conexión o pulsa Reintentar.",
+            )
+        )
+      }
     }
   }
 
@@ -140,6 +161,46 @@ class GeckoTabSessionController(
     mainHandler.postDelayed(progressCompleteSettleRunnable, PROGRESS_COMPLETE_SETTLE_DELAY_MS)
   }
 
+  private fun cancelTranslationTimer() {
+    if (!hasScheduledTranslationTimer) return
+    hasScheduledTranslationTimer = false
+    mainHandler.removeCallbacks(translationWatchdogRunnable)
+  }
+
+  private fun scheduleTranslationWatchdog() {
+    cancelTranslationTimer()
+    hasScheduledTranslationTimer = true
+    mainHandler.postDelayed(translationWatchdogRunnable, TRANSLATION_WATCHDOG_TIMEOUT_MS)
+  }
+
+  private fun recordNavigationUrl(previousUrl: String, nextUrl: String) {
+    val prev = previousUrl.trim()
+    val next = nextUrl.trim()
+    if (next.isEmpty() || next.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) return
+    if (isInternalHistoryNavigation) {
+      isInternalHistoryNavigation = false
+      return
+    }
+    if (prev.isNotEmpty() && !prev.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) && prev != next) {
+      // Never wipe back stack on pushState/replaceState; only push distinct transitions.
+      if (internalBackStack.lastOrNull() != prev) {
+        internalBackStack.addLast(prev)
+        while (internalBackStack.size > MAX_INTERNAL_HISTORY) {
+          internalBackStack.removeFirst()
+        }
+      }
+      if (internalForwardStack.lastOrNull() == next) {
+        internalForwardStack.removeLast()
+      } else {
+        internalForwardStack.clear()
+      }
+    }
+  }
+
+  private fun effectiveCanGoBack(): Boolean = geckoCanGoBack || internalBackStack.isNotEmpty()
+
+  private fun effectiveCanGoForward(): Boolean = geckoCanGoForward || internalForwardStack.isNotEmpty()
+
   private val historyDelegate =
     object : HistoryDelegate {
       override fun onHistoryStateChange(
@@ -147,12 +208,25 @@ class GeckoTabSessionController(
         historyList: HistoryDelegate.HistoryList,
       ) {
         if (closed) return
-        val canBack = historyList.currentIndex > 0
-        val canForward = historyList.currentIndex < historyList.size - 1
+        geckoCanGoBack = historyList.currentIndex > 0
+        geckoCanGoForward = historyList.currentIndex < historyList.size - 1
+        val historyCurrentUrl =
+          historyList.getOrNull(historyList.currentIndex)?.uri?.trim().orEmpty()
         updateState { current ->
+          val resolvedUrl =
+            if (historyCurrentUrl.isNotEmpty() &&
+              !historyCurrentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
+              historyCurrentUrl != current.url
+            ) {
+              recordNavigationUrl(current.url, historyCurrentUrl)
+              historyCurrentUrl
+            } else {
+              current.url
+            }
           current.copy(
-            canGoBack = canBack,
-            canGoForward = canForward,
+            url = resolvedUrl,
+            canGoBack = effectiveCanGoBack(),
+            canGoForward = effectiveCanGoForward(),
             isSessionOpen = session.isOpen || current.isSessionOpen,
           )
         }
@@ -174,37 +248,31 @@ class GeckoTabSessionController(
         updateState { current ->
           val changed = nextUrl.isNotEmpty() && nextUrl != current.url
           if (changed) {
+            recordNavigationUrl(current.url, nextUrl)
             blockedTrackerCount = 0
             lastEmittedBlockedCount = 0
             lastBlockedEmitMillis = 0L
             navigationIdCounter += 1L
+            cancelTranslationTimer()
           }
           val shouldClearError =
             current.error != null &&
               nextUrl.isNotEmpty() &&
               nextUrl != current.error.uri &&
               !isBlankTarget
-          val nextIsTranslate = isGoogleTranslateProxyUrl(nextUrl)
-          val parsedTargetLang = parseGoogleTranslateTargetLang(nextUrl)
-          val preservedOrigin =
-            current.translation.originalUrl
-              ?: parseGoogleTranslateOriginUrl(nextUrl)
-              ?: current.url.takeIf { it.isNotBlank() && !isGoogleTranslateProxyUrl(it) }
           val nextTranslation =
-            when {
-              nextIsTranslate ->
-                current.translation.copy(
-                  isTranslated = true,
-                  isTranslating = false,
-                  targetLang = parsedTargetLang ?: current.translation.targetLang,
-                  originalUrl = preservedOrigin,
-                  errorMessage = null,
-                )
-              changed -> PageTranslationState(targetLang = current.translation.targetLang)
-              else -> current.translation
+            if (changed) {
+              PageTranslationState(
+                selectedSourceLang = current.translation.selectedSourceLang,
+                targetLang = current.translation.targetLang,
+              )
+            } else {
+              current.translation
             }
           current.copy(
             url = nextUrl.ifEmpty { current.url },
+            canGoBack = effectiveCanGoBack(),
+            canGoForward = effectiveCanGoForward(),
             isSessionOpen = session.isOpen || current.isSessionOpen,
             isLoading = if (isBlankTarget) false else current.isLoading,
             progress = if (isBlankTarget) 100 else current.progress,
@@ -219,9 +287,10 @@ class GeckoTabSessionController(
 
       override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
         if (closed) return
+        geckoCanGoBack = canGoBack
         updateState {
           it.copy(
-            canGoBack = canGoBack,
+            canGoBack = effectiveCanGoBack(),
             isSessionOpen = session.isOpen || it.isSessionOpen,
           )
         }
@@ -229,9 +298,10 @@ class GeckoTabSessionController(
 
       override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
         if (closed) return
+        geckoCanGoForward = canGoForward
         updateState {
           it.copy(
-            canGoForward = canGoForward,
+            canGoForward = effectiveCanGoForward(),
             isSessionOpen = session.isOpen || it.isSessionOpen,
           )
         }
@@ -616,7 +686,11 @@ class GeckoTabSessionController(
         if (closed || translationState == null) return
         val detected = translationState.detectedLanguages?.docLangTag?.takeIf { it.isNotBlank() }
         val pair = translationState.requestedTranslationPair
+        val err = translationState.error?.takeIf { it.isNotBlank() }
         val isTranslated = pair != null && translationState.hasVisibleChange == true
+        if (err != null || isTranslated) {
+          cancelTranslationTimer()
+        }
         updateState { current ->
           current.copy(
             translation =
@@ -624,8 +698,8 @@ class GeckoTabSessionController(
                 detectedSourceLang = detected ?: current.translation.detectedSourceLang,
                 targetLang = pair?.toLanguage ?: current.translation.targetLang,
                 isTranslated = isTranslated,
-                isTranslating = false,
-                errorMessage = translationState.error?.takeIf { it.isNotBlank() },
+                isTranslating = if (err != null || isTranslated) false else current.translation.isTranslating,
+                errorMessage = err,
               )
           )
         }
@@ -717,24 +791,76 @@ class GeckoTabSessionController(
 
     lastEmittedProgress = 5
     scheduleLoadingWatchdog()
+    val previousUrl = _state.value.url
+    if (previousUrl != trimmed) {
+      recordNavigationUrl(previousUrl, trimmed)
+    }
     updateState {
-      it.copy(url = trimmed, isLoading = true, progress = 5, error = null, isReaderModeActive = false)
+      it.copy(
+        url = trimmed,
+        canGoBack = effectiveCanGoBack(),
+        canGoForward = effectiveCanGoForward(),
+        isLoading = true,
+        progress = 5,
+        error = null,
+        isReaderModeActive = false,
+      )
     }
     activeSession.loadUri(trimmed)
   }
 
   override fun goBack() {
     if (closed) return
-    val activeSession = session ?: return
-    if (activeSession.isOpen) {
+    val activeSession = session
+    if (geckoCanGoBack && activeSession != null && activeSession.isOpen) {
+      val currentUrl = _state.value.url.trim()
+      if (internalBackStack.lastOrNull() == currentUrl) {
+        internalBackStack.removeLast()
+      }
+      isInternalHistoryNavigation = true
+      activeSession.goBack()
+      return
+    }
+    if (internalBackStack.isNotEmpty()) {
+      val currentUrl = _state.value.url.trim()
+      val targetUrl = internalBackStack.removeLast()
+      if (currentUrl.isNotEmpty() &&
+        !currentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
+        currentUrl != targetUrl
+      ) {
+        internalForwardStack.addLast(currentUrl)
+      }
+      isInternalHistoryNavigation = true
+      loadUri(targetUrl)
+      return
+    }
+    if (activeSession != null && activeSession.isOpen) {
       activeSession.goBack()
     }
   }
 
   override fun goForward() {
     if (closed) return
-    val activeSession = session ?: return
-    if (activeSession.isOpen) {
+    val activeSession = session
+    if (geckoCanGoForward && activeSession != null && activeSession.isOpen) {
+      isInternalHistoryNavigation = true
+      activeSession.goForward()
+      return
+    }
+    if (internalForwardStack.isNotEmpty()) {
+      val currentUrl = _state.value.url.trim()
+      val targetUrl = internalForwardStack.removeLast()
+      if (currentUrl.isNotEmpty() &&
+        !currentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
+        currentUrl != targetUrl
+      ) {
+        internalBackStack.addLast(currentUrl)
+      }
+      isInternalHistoryNavigation = true
+      loadUri(targetUrl)
+      return
+    }
+    if (activeSession != null && activeSession.isOpen) {
       activeSession.goForward()
     }
   }
@@ -837,21 +963,37 @@ class GeckoTabSessionController(
 
   override fun translatePage(sourceLang: String?, targetLang: String) {
     if (closed) return
-    val activeSession = session ?: return
-    if (!activeSession.isOpen) return
-    val current = _state.value.translation
-    // Avoid re-translating the exact same target language twice.
-    if (current.isTranslated && current.targetLang.equals(targetLang, ignoreCase = true)) {
-      return
-    }
-    val resolvedSource = sourceLang?.takeIf { it.isNotBlank() } ?: current.detectedSourceLang ?: "en"
-    if (resolvedSource.equals(targetLang, ignoreCase = true)) {
+    val activeSession = session
+    if (activeSession == null || !activeSession.isOpen) {
       updateState {
         it.copy(
           translation =
             it.translation.copy(
               isTranslating = false,
-              errorMessage = "La página ya parece estar en ese idioma.",
+              errorMessage = "Abre una página web antes de traducir.",
+            )
+        )
+      }
+      return
+    }
+    val current = _state.value.translation
+    val requestedSource = sourceLang?.trim()?.takeIf { it.isNotBlank() } ?: current.selectedSourceLang
+    val resolvedSource =
+      if (requestedSource.equals("auto", ignoreCase = true)) {
+        current.detectedSourceLang?.takeIf { it.isNotBlank() } ?: "en"
+      } else {
+        requestedSource
+      }
+    if (resolvedSource.equals(targetLang, ignoreCase = true)) {
+      cancelTranslationTimer()
+      updateState {
+        it.copy(
+          translation =
+            it.translation.copy(
+              selectedSourceLang = requestedSource,
+              targetLang = targetLang,
+              isTranslating = false,
+              errorMessage = "El idioma de origen y destino son iguales.",
             )
         )
       }
@@ -861,65 +1003,113 @@ class GeckoTabSessionController(
       sessionTranslation ?: TranslationsController.SessionTranslation(activeSession).also {
         sessionTranslation = it
       }
+    scheduleTranslationWatchdog()
     updateState {
       it.copy(
         translation =
-          it.translation.copy(targetLang = targetLang, isTranslating = true, errorMessage = null)
+          it.translation.copy(
+            selectedSourceLang = requestedSource,
+            targetLang = targetLang,
+            isTranslating = true,
+            errorMessage = null,
+          )
       )
     }
-    translator.translate(resolvedSource, targetLang, null).accept(
-      {
-        if (!closed) {
-          updateState {
-            it.copy(
-              translation =
-                it.translation.copy(
-                  detectedSourceLang = resolvedSource,
-                  targetLang = targetLang,
-                  isTranslated = true,
-                  isTranslating = false,
-                  errorMessage = null,
-                )
-            )
+    try {
+      translator.translate(resolvedSource, targetLang, null).accept(
+        {
+          if (!closed) {
+            cancelTranslationTimer()
+            updateState {
+              it.copy(
+                translation =
+                  it.translation.copy(
+                    detectedSourceLang = resolvedSource,
+                    selectedSourceLang = requestedSource,
+                    targetLang = targetLang,
+                    isTranslated = true,
+                    isTranslating = false,
+                    errorMessage = null,
+                  )
+              )
+            }
           }
-        }
-      },
-      { err ->
-        if (!closed) {
-          updateState {
-            it.copy(
-              translation =
-                it.translation.copy(
-                  isTranslating = false,
-                  errorMessage =
-                    err?.message?.takeIf { m -> m.isNotBlank() }
-                      ?: "El motor de traducción de GeckoView aún no está disponible para este par de idiomas.",
-                )
-            )
+        },
+        { err ->
+          if (!closed) {
+            cancelTranslationTimer()
+            updateState {
+              it.copy(
+                translation =
+                  it.translation.copy(
+                    isTranslating = false,
+                    errorMessage =
+                      err?.message?.takeIf { m -> m.isNotBlank() }
+                        ?: "No se pudo traducir este idioma en el dispositivo. Prueba otro par o pulsa Reintentar.",
+                  )
+              )
+            }
           }
-        }
-      },
-    )
+        },
+      )
+    } catch (t: Throwable) {
+      cancelTranslationTimer()
+      updateState {
+        it.copy(
+          translation =
+            it.translation.copy(
+              isTranslating = false,
+              errorMessage =
+                t.message?.takeIf { m -> m.isNotBlank() }
+                  ?: "El motor de traducción integrado no está disponible ahora mismo.",
+            )
+        )
+      }
+    }
   }
 
   override fun restoreOriginalLanguage() {
     if (closed) return
-    val activeSession = session ?: return
-    val translator = sessionTranslation ?: return
-    translator.restoreOriginalPage().accept(
-      {
-        if (!closed) {
-          updateState {
-            it.copy(
-              translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
-            )
+    cancelTranslationTimer()
+    val translator = sessionTranslation
+    if (translator == null) {
+      updateState {
+        it.copy(
+          translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+        )
+      }
+      return
+    }
+    runCatching {
+      translator.restoreOriginalPage().accept(
+        {
+          if (!closed) {
+            updateState {
+              it.copy(
+                translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+              )
+            }
           }
-        }
-      },
-      {
-        if (!closed) reload()
-      },
-    )
+        },
+        {
+          if (!closed) {
+            updateState {
+              it.copy(
+                translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+              )
+            }
+            reload()
+          }
+        },
+      )
+    }.onFailure {
+      updateState {
+        it.copy(
+          translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+        )
+      }
+      reload()
+    }
   }
 
   override fun restoreSessionState(serialized: String) {
@@ -1001,6 +1191,11 @@ class GeckoTabSessionController(
     if (closed) return
     closed = true
     cancelLoadingTimers()
+    cancelTranslationTimer()
+    geckoCanGoBack = false
+    geckoCanGoForward = false
+    internalBackStack.clear()
+    internalForwardStack.clear()
     latestSessionState = null
     pendingSerializedState = null
     disposeCurrentSession()
@@ -1051,6 +1246,7 @@ class GeckoTabSessionController(
 
   private fun disposeCurrentSession() {
     cancelLoadingTimers()
+    cancelTranslationTimer()
     val activeSession = session ?: return
     session = null
     sessionTranslation = null
@@ -1077,8 +1273,10 @@ class GeckoTabSessionController(
   }
 
   companion object {
-    private const val PROGRESS_COMPLETE_SETTLE_DELAY_MS = 1_200L
-    private const val LOADING_WATCHDOG_TIMEOUT_MS = 14_000L
+    private const val PROGRESS_COMPLETE_SETTLE_DELAY_MS = 250L
+    private const val LOADING_WATCHDOG_TIMEOUT_MS = 8_000L
+    private const val TRANSLATION_WATCHDOG_TIMEOUT_MS = 12_000L
+    private const val MAX_INTERNAL_HISTORY = 60
   }
 }
 
@@ -1208,36 +1406,3 @@ private fun WebRequestError.toBrowserLoadError(uri: String?): BrowserLoadError {
     message = message,
   )
 }
-
-internal fun isGoogleTranslateProxyUrl(url: String): Boolean {
-  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
-  val host = parsed.host?.lowercase().orEmpty()
-  val path = parsed.path?.lowercase().orEmpty()
-  return host.endsWith(".translate.goog") ||
-    ((host == "translate.google.com" || host == "translate.googleusercontent.com") &&
-      path.startsWith("/translate"))
-}
-
-internal fun parseGoogleTranslateTargetLang(url: String): String? {
-  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
-  val query = parsed.rawQuery ?: return null
-  return parseQueryParam(query, "_x_tr_tl") ?: parseQueryParam(query, "tl")
-}
-
-internal fun parseGoogleTranslateOriginUrl(url: String): String? {
-  val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
-  val query = parsed.rawQuery ?: return null
-  val uParam = parseQueryParam(query, "u") ?: return null
-  return runCatching { URLDecoder.decode(uParam, StandardCharsets.UTF_8.name()) }.getOrNull()
-}
-
-private fun parseQueryParam(rawQuery: String, key: String): String? =
-  rawQuery.split("&").firstNotNullOfOrNull { pair ->
-    val idx = pair.indexOf('=')
-    if (idx <= 0) return@firstNotNullOfOrNull null
-    if (pair.substring(0, idx) == key) {
-      pair.substring(idx + 1).takeIf { it.isNotBlank() }
-    } else {
-      null
-    }
-  }

@@ -84,6 +84,7 @@ data class BrowserUiState(
   val activeTabId: BrowserTabId? = null,
   val groups: List<TabGroup> = emptyList(),
   val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
+  val hasPreviousTabInStack: Boolean = false,
   val thumbnailsVersion: Long = 0L,
   val activeOwnerUid: String? = null,
   val bookmarks: List<BookmarkEntity> = emptyList(),
@@ -124,7 +125,8 @@ data class BrowserUiState(
       val tab = activeTab ?: return false
       if (tab.canGoBack) return true
       val openerId = tab.openerTabId
-      return openerId != null && tabs.any { it.id == openerId }
+      if (openerId != null && tabs.any { it.id == openerId }) return true
+      return hasPreviousTabInStack
     }
 
   val activeDownloadsCount: Int

@@ -134,6 +134,7 @@ class BrowserViewModelTest {
         // Immediate duplicate within dedup window is suppressed.
         now += 1_500L
         handle.emit(url = "https://veyra.dev", title = "Veyra Home", isLoading = true, progress = 20)
+        advanceUntilIdle()
         handle.emit(url = "https://veyra.dev", title = "Veyra Home", isLoading = false, progress = 100)
         advanceUntilIdle()
         assertEquals(1, repo.observeHistoryForOwner(null).first().size)
@@ -141,6 +142,7 @@ class BrowserViewModelTest {
         // After the dedup window elapses, revisiting records a new entry.
         now += 5_000L
         handle.emit(url = "https://veyra.dev", title = "Veyra Updated", isLoading = true, progress = 20)
+        advanceUntilIdle()
         handle.emit(url = "https://veyra.dev", title = "Veyra Updated", isLoading = false, progress = 100)
         advanceUntilIdle()
         assertEquals(2, repo.observeHistoryForOwner(null).first().size)
@@ -337,7 +339,7 @@ class BrowserViewModelTest {
     }
 
   @Test
-  fun `translateCurrentPage uses Google Translate web proxy and restoreOriginalLanguage reloads origin`() =
+  fun `translateCurrentPage uses inline translation without redirecting and restoreOriginalLanguage restores in place`() =
     runTest(testDispatcher) {
       val context = ApplicationProvider.getApplicationContext<Context>()
       val db = buildInMemoryDatabase(context)
@@ -356,7 +358,8 @@ class BrowserViewModelTest {
         assertTrue(viewModel.submitInput("https://veyra.dev/docs"))
         advanceUntilIdle()
         val tabId = viewModel.uiState.value.activeTabId!!
-        handles.getValue(tabId).emit(
+        val handle = handles.getValue(tabId)
+        handle.emit(
           url = "https://veyra.dev/docs",
           title = "Veyra Docs",
           isLoading = false,
@@ -364,16 +367,17 @@ class BrowserViewModelTest {
         )
         advanceUntilIdle()
 
-        viewModel.translateCurrentPage("en")
+        viewModel.translateCurrentPage(sourceLang = "auto", targetLang = "en")
         advanceUntilIdle()
-        val translatedUrl = handles.getValue(tabId).state.value.url
-        assertTrue(translatedUrl.startsWith("https://translate.google.com/translate?"))
-        assertTrue(translatedUrl.contains("tl=en"))
-        assertTrue(translatedUrl.contains("veyra.dev"))
+        assertEquals("https://veyra.dev/docs", handle.state.value.url)
+        assertFalse(handle.state.value.url.contains("translate.goog"))
+        assertEquals("en", handle.lastTranslateTarget)
+        assertEquals("auto", handle.lastTranslateSource)
 
         viewModel.restoreOriginalLanguage()
         advanceUntilIdle()
-        assertEquals("https://veyra.dev/docs", handles.getValue(tabId).state.value.url)
+        assertEquals("https://veyra.dev/docs", handle.state.value.url)
+        assertEquals(1, handle.restoreTranslationCount)
 
         collectJob.cancel()
       } finally {
@@ -699,6 +703,19 @@ private class FakeTabSessionHandle(
     val next = _state.value.copy(lastActiveAtMillis = timestampMillis)
     _state.value = next
     onStateChanged(next)
+  }
+
+  var lastTranslateSource: String? = null
+  var lastTranslateTarget: String? = null
+  var restoreTranslationCount: Int = 0
+
+  override fun translatePage(sourceLang: String?, targetLang: String) {
+    lastTranslateSource = sourceLang
+    lastTranslateTarget = targetLang
+  }
+
+  override fun restoreOriginalLanguage() {
+    restoreTranslationCount++
   }
 
   override fun asGeckoSessionOrNull(): GeckoSession? = null

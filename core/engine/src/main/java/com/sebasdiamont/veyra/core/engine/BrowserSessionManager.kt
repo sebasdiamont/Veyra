@@ -61,6 +61,7 @@ class BrowserSessionManager(
   private val tabStates = LinkedHashMap<BrowserTabId, BrowserTabState>()
   private val groups = LinkedHashMap<TabGroupId, TabGroup>()
   private val closedTabs = ArrayDeque<ClosedTabSnapshot>()
+  private val tabBackStack = ArrayDeque<BrowserTabId>()
   private val thumbnails = LinkedHashMap<BrowserTabId, Bitmap>(16, 0.75f, true)
   private var activeTabId: BrowserTabId? = null
   private var appInForeground: Boolean = true
@@ -152,6 +153,10 @@ class BrowserSessionManager(
             }
           }
         if (select || activeTabId == null) {
+          val previousActive = activeTabId
+          if (previousActive != null && previousActive != tabId && handles.containsKey(previousActive)) {
+            pushTabHistoryLocked(previousActive)
+          }
           activeTabId = tabId
           handle.markActive(now)
           tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
@@ -184,9 +189,17 @@ class BrowserSessionManager(
 
   /** Selects an existing tab as active, returning `false` if the tab does not exist. */
   fun selectTab(tabId: BrowserTabId): Boolean {
+    return selectTabInternal(tabId = tabId, recordHistory = true)
+  }
+
+  private fun selectTabInternal(tabId: BrowserTabId, recordHistory: Boolean): Boolean {
     val (handle, shouldWake) =
       synchronized(lock) {
         val target = handles[tabId] ?: return false
+        val previousActive = activeTabId
+        if (recordHistory && previousActive != null && previousActive != tabId && handles.containsKey(previousActive)) {
+          pushTabHistoryLocked(previousActive)
+        }
         activeTabId = tabId
         val st = tabStates[tabId]
         val needsOpen = st != null && !st.isSessionOpen && st.url.isNotBlank()
@@ -246,6 +259,7 @@ class BrowserSessionManager(
         val handle = handles.remove(tabId)
         tabStates.remove(tabId)
         thumbnails.remove(tabId)
+        tabBackStack.removeAll { it == tabId }
 
         // Clear dangling opener references pointing to the closed tab.
         tabStates.entries.toList().forEach { (id, state) ->
@@ -347,18 +361,28 @@ class BrowserSessionManager(
     return parsed
   }
 
+  fun hasPreviousTabInStack(): Boolean =
+    synchronized(lock) {
+      val current = activeTabId
+      tabBackStack.any { id -> id != current && handles.containsKey(id) }
+    }
+
   fun canGoBackOrReturnToOpener(tabId: BrowserTabId? = null): Boolean =
     synchronized(lock) {
       val targetId = tabId ?: activeTabId ?: return false
       val state = tabStates[targetId] ?: return false
       if (state.canGoBack) return true
       val openerId = state.openerTabId
-      openerId != null && handles.containsKey(openerId)
+      if (openerId != null && handles.containsKey(openerId)) return true
+      tabBackStack.any { id -> id != targetId && handles.containsKey(id) }
     }
 
   /**
-   * Navigates back inside GeckoView history when available, or closes a tab spawned by
-   * `target="_blank"`/`window.open` and returns focus to its opener tab.
+   * Navigates back with strict priority:
+   * 1) Active tab page history (`canGoBack` / internal stack),
+   * 2) Close a child tab spawned by `target="_blank"`/`window.open` and return to opener,
+   * 3) Pop the previous tab from [tabBackStack].
+   * Always delegates to the active handle if page history may exist natively.
    */
   fun goBack(tabId: BrowserTabId? = null) {
     val action: Triple<TabSessionHandle?, BrowserTabId?, BrowserTabId?> =
@@ -367,18 +391,26 @@ class BrowserSessionManager(
         val state = tabStates[targetId]
         val handle = handles[targetId]
         val openerId = state?.openerTabId?.takeIf { handles.containsKey(it) }
-        if (state != null && !state.canGoBack && openerId != null) {
-          Triple(null, targetId, openerId)
-        } else {
-          Triple(handle, null, null)
+        when {
+          state != null && !state.canGoBack && openerId != null ->
+            Triple(null, targetId, openerId)
+          state != null && !state.canGoBack && targetId == activeTabId -> {
+            val prevFromStack = popPreviousValidTabLocked(exclude = targetId)
+            if (prevFromStack != null) Triple(null, null, prevFromStack)
+            else Triple(handle, null, null)
+          }
+          else ->
+            Triple(handle, null, null)
         }
       }
-    val (handle, childToClose, openerToSelect) = action
+    val (handle, childToClose, targetToSelect) = action
     if (handle != null) {
       handle.goBack()
-    } else if (childToClose != null && openerToSelect != null) {
+    } else if (childToClose != null && targetToSelect != null) {
       closeTab(childToClose)
-      selectTab(openerToSelect)
+      selectTabInternal(targetToSelect, recordHistory = false)
+    } else if (targetToSelect != null) {
+      selectTabInternal(targetToSelect, recordHistory = false)
     }
   }
 
@@ -605,6 +637,7 @@ class BrowserSessionManager(
         handles.clear()
         tabStates.clear()
         thumbnails.clear()
+        tabBackStack.clear()
         activeTabId = null
         publishLocked()
         list
@@ -703,13 +736,38 @@ class BrowserSessionManager(
     }
   }
 
+  private fun pushTabHistoryLocked(tabId: BrowserTabId) {
+    tabBackStack.removeAll { it == tabId }
+    tabBackStack.addLast(tabId)
+    while (tabBackStack.size > MAX_TAB_BACK_STACK) {
+      tabBackStack.removeFirst()
+    }
+  }
+
+  private fun popPreviousValidTabLocked(exclude: BrowserTabId): BrowserTabId? {
+    while (tabBackStack.isNotEmpty()) {
+      val candidate = tabBackStack.removeLast()
+      if (candidate != exclude && handles.containsKey(candidate)) {
+        return candidate
+      }
+    }
+    return null
+  }
+
   private fun publishLocked() {
+    val current = activeTabId
+    val hasPrevTab = tabBackStack.any { id -> id != current && handles.containsKey(id) }
     _snapshot.value =
       BrowserSessionSnapshot(
         tabs = tabStates.values.toList(),
         activeTabId = activeTabId,
         groups = groups.values.toList(),
         recentlyClosedTabs = closedTabs.toList(),
+        hasPreviousTabInStack = hasPrevTab,
       )
+  }
+
+  companion object {
+    private const val MAX_TAB_BACK_STACK = 24
   }
 }

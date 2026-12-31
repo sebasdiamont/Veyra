@@ -29,6 +29,7 @@ import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
 import com.sebasdiamont.veyra.core.data.local.ReadingListItemEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
+import com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem
 import com.sebasdiamont.veyra.core.data.preferences.ReaderThemeMode
 import com.sebasdiamont.veyra.core.data.preferences.ToolbarZone
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
@@ -122,6 +123,7 @@ fun VeyraNavHost(
   onClearFindInPage: () -> Unit = {},
   onRefreshTranslationLanguages: () -> Unit = {},
   onTranslatePage: (String) -> Unit = {},
+  onTranslatePageWithSource: (String?, String) -> Unit = { _, target -> onTranslatePage(target) },
   onRestoreOriginalLanguage: () -> Unit = {},
   onToggleReaderMode: () -> Unit = {},
   onCloseReaderMode: () -> Unit = {},
@@ -136,6 +138,7 @@ fun VeyraNavHost(
   onUpdateTabSwitcherPrefs: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
   onSetTrackingProtection: (TrackingProtectionMode) -> Unit = {},
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit = {},
+  onSaveHomeShortcuts: (List<HomeShortcutItem>) -> Unit = {},
   onPickWallpaper: (Uri) -> Unit = {},
   onClearWallpaper: () -> Unit = {},
   onRefreshExtensions: () -> Unit = {},
@@ -263,6 +266,7 @@ fun VeyraNavHost(
           onOpenSettings = { navController.navigate(SettingsRoute) },
           onOpenAccount = { navController.navigate(AccountRoute) },
           onOpenTabs = { showHomeTabsSheet = true },
+          onSaveHomeShortcuts = onSaveHomeShortcuts,
           onPrewarmSession = onPrewarmSession,
           contentPadding = contentPadding,
           modifier = Modifier.fillMaxSize(),
@@ -343,6 +347,7 @@ fun VeyraNavHost(
         onClearFindInPage = onClearFindInPage,
         onRefreshTranslationLanguages = onRefreshTranslationLanguages,
         onTranslatePage = onTranslatePage,
+        onTranslatePageWithSource = onTranslatePageWithSource,
         onRestoreOriginalLanguage = onRestoreOriginalLanguage,
         onToggleReaderMode = onToggleReaderMode,
         onCloseReaderMode = onCloseReaderMode,
@@ -446,7 +451,12 @@ fun VeyraNavHost(
       )
     }
 
-    composable<SettingsRoute> {
+    composable<SettingsRoute>(
+      enterTransition = { if (useMotion) fadeIn(tween(90)) else EnterTransition.None },
+      exitTransition = { if (useMotion) fadeOut(tween(80)) else ExitTransition.None },
+      popEnterTransition = { if (useMotion) fadeIn(tween(80)) else EnterTransition.None },
+      popExitTransition = { if (useMotion) fadeOut(tween(70)) else ExitTransition.None },
+    ) {
       SettingsScreen(
         preferences = browserUiState.preferences,
         translationLanguages = browserUiState.translationLanguages,

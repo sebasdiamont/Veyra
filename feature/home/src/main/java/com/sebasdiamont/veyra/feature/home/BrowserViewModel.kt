@@ -23,6 +23,7 @@ import com.sebasdiamont.veyra.core.data.local.TabGroupEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferencesStore
 import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
+import com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem
 import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
 import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
 import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor
@@ -154,7 +155,6 @@ class BrowserViewModel(
 
   private val lastRecordedVisitByTab = mutableMapOf<BrowserTabId, RecordedVisitMemo>()
   private val wasTabLoading = mutableMapOf<BrowserTabId, Boolean>()
-  private val translatedOriginByTab = mutableMapOf<BrowserTabId, String>()
   private var sessionRestoreAttempted = false
   private var persistJob: Job? = null
 
@@ -244,7 +244,7 @@ class BrowserViewModel(
       } else {
         buildSuggestions(query = query, bookmarks = bookmarks, history = history, prefs = prefs)
       }
-    }.flowOn(Dispatchers.Default)
+    }.flowOn(ioDispatcher)
 
   private val extensionSliceFlow =
     if (extensionManager != null) {
@@ -280,6 +280,7 @@ class BrowserViewModel(
         activeTabId = snapshot.activeTabId,
         groups = snapshot.groups,
         recentlyClosedTabs = snapshot.recentlyClosedTabs,
+        hasPreviousTabInStack = snapshot.hasPreviousTabInStack,
         thumbnailsVersion = thumbnailsVersion,
         activeOwnerUid = library.ownerUid,
         bookmarks = library.bookmarks,
@@ -411,7 +412,7 @@ class BrowserViewModel(
             isPrivate = activeTab?.isPrivate == true,
           )
         } else {
-          sessionManager.ensureActiveTab(openImmediately = false)
+          sessionManager.ensureActiveTab(openImmediately = true)
         }
       val isTargetPrivate =
         if (openInNewTab) {
@@ -496,7 +497,6 @@ class BrowserViewModel(
   fun closeTab(tabId: BrowserTabId) {
     lastRecordedVisitByTab.remove(tabId)
     wasTabLoading.remove(tabId)
-    translatedOriginByTab.remove(tabId)
     viewModelScope.launch(Dispatchers.Main.immediate) {
       sessionManager.closeTab(tabId)
       if (sessionManager.snapshot.value.privateTabs.isEmpty()) {
@@ -516,7 +516,6 @@ class BrowserViewModel(
   fun closeAllTabs() {
     lastRecordedVisitByTab.clear()
     wasTabLoading.clear()
-    translatedOriginByTab.clear()
     viewModelScope.launch(Dispatchers.Main.immediate) {
       sessionManager.closeAllTabs()
       runtimeProvider?.clearPrivateSessionContext("private")
@@ -650,60 +649,41 @@ class BrowserViewModel(
     viewModelScope.launch(Dispatchers.Main.immediate) { sessionManager.clearFindInPage() }
   }
 
-  // --- Google Translate Page Translation (Chrome-equivalent) ---
+  // --- Inline on-device translation (no translate.goog redirects or CAPTCHAs) ---
 
   fun refreshTranslationLanguages() {
-    translationLanguagesFlow.value = GeckoRuntimeProvider.defaultTranslationLanguages()
+    val provider = runtimeProvider
+    if (provider == null) {
+      translationLanguagesFlow.value = GeckoRuntimeProvider.defaultTranslationLanguages()
+      return
+    }
+    provider.listSupportedTranslationLanguages { langs ->
+      translationLanguagesFlow.value = langs
+    }
   }
 
   fun translateCurrentPage(targetLang: String) {
+    val active = sessionManager.activeTab ?: return
+    translateCurrentPage(sourceLang = active.translation.selectedSourceLang, targetLang = targetLang)
+  }
+
+  fun translateCurrentPage(sourceLang: String?, targetLang: String) {
     val active = sessionManager.activeTab ?: return
     val currentUrl = active.url.trim()
     if (!isBookmarkableUrl(currentUrl)) {
       noticeMessageFlow.value = "Solo puedes traducir páginas web http o https."
       return
     }
-    val baseOriginal =
-      translatedOriginByTab[active.id]
-        ?: active.translation.originalUrl?.takeIf { isBookmarkableUrl(it) }
-        ?: extractOriginalUrlIfTranslateUrl(currentUrl)
-        ?: currentUrl
-    translatedOriginByTab[active.id] = baseOriginal
-    val encodedLang = Uri.encode(targetLang)
-    val encodedOrigin = Uri.encode(baseOriginal)
-    val googleTranslateUrl =
-      "https://translate.google.com/translate?sl=auto&tl=$encodedLang&hl=$encodedLang&u=$encodedOrigin"
     viewModelScope.launch(Dispatchers.Main.immediate) {
-      sessionManager.loadInput(rawInput = googleTranslateUrl, tabId = active.id)
+      sessionManager.translatePage(sourceLang = sourceLang, targetLang = targetLang, tabId = active.id)
     }
   }
 
   fun restoreOriginalLanguage() {
     val active = sessionManager.activeTab ?: return
-    val origin =
-      translatedOriginByTab.remove(active.id)
-        ?: active.translation.originalUrl?.takeIf { isBookmarkableUrl(it) }
-        ?: extractOriginalUrlIfTranslateUrl(active.url)
-    if (!origin.isNullOrBlank()) {
-      viewModelScope.launch(Dispatchers.Main.immediate) {
-        sessionManager.loadInput(rawInput = origin, tabId = active.id)
-      }
+    viewModelScope.launch(Dispatchers.Main.immediate) {
+      sessionManager.restoreOriginalLanguage(tabId = active.id)
     }
-  }
-
-  private fun extractOriginalUrlIfTranslateUrl(url: String): String? {
-    val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
-    val host = parsed.host?.lowercase().orEmpty()
-    if (host != "translate.google.com" && host != "translate.googleusercontent.com") return null
-    val query = parsed.rawQuery ?: return null
-    val uValue =
-      query.split("&").firstNotNullOfOrNull { pair ->
-        val idx = pair.indexOf('=')
-        if (idx > 0 && pair.substring(0, idx) == "u") pair.substring(idx + 1) else null
-      } ?: return null
-    return runCatching { URLDecoder.decode(uValue, StandardCharsets.UTF_8.name()) }
-      .getOrNull()
-      ?.takeIf { isBookmarkableUrl(it) }
   }
 
   // --- Reader Mode ---
@@ -1045,6 +1025,13 @@ class BrowserViewModel(
     viewModelScope.launch(ioDispatcher) { store.update(transform) }
   }
 
+  fun saveHomeShortcuts(items: List<HomeShortcutItem>) {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      store.update { current -> current.copy(homeShortcuts = items) }
+    }
+  }
+
   fun setUltraOptimizationEnabled(enabled: Boolean) {
     val store = preferencesStore ?: return
     viewModelScope.launch(ioDispatcher) {
@@ -1058,14 +1045,14 @@ class BrowserViewModel(
       }
       runtimeProvider?.applyUltraOptimization(enabled)
       runtimeProvider?.applyTrackingProtection(targetMode)
-      if (enabled) {
-        withContext(Dispatchers.Main.immediate) {
-          sessionManager.hibernateBackgroundTabs()
-        }
-      }
       noticeMessageFlow.value =
         if (enabled) "Ultra optimización activada. Se aplican ajustes completos del motor al reiniciar."
         else "Ultra optimización desactivada. Configuración anterior restaurada."
+      if (enabled) {
+        launch(Dispatchers.Main.immediate) {
+          sessionManager.hibernateBackgroundTabs()
+        }
+      }
     }
   }
 
@@ -1429,7 +1416,6 @@ class BrowserViewModel(
     val activeIds = snapshot.tabs.map { it.id }.toSet()
     lastRecordedVisitByTab.keys.retainAll(activeIds)
     wasTabLoading.keys.retainAll(activeIds)
-    translatedOriginByTab.keys.retainAll(activeIds)
 
     val ownerUid = authSessionProvider.sessionState.value.activeOwnerUid
     val now = clockMillis()

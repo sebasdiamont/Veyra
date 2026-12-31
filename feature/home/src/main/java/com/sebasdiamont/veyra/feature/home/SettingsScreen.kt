@@ -19,10 +19,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -110,6 +110,9 @@ fun SettingsScreen(
   var wallpaperDimDraft by remember(preferences.homeWallpaperDim) {
     mutableFloatStateOf(preferences.homeWallpaperDim)
   }
+  var ultraDraft by remember(preferences.ultraOptimizationEnabled) {
+    mutableStateOf(preferences.ultraOptimizationEnabled)
+  }
 
   val wallpaperPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -138,42 +141,38 @@ fun SettingsScreen(
 
   VeyraAmbientBackground(modifier = modifier) {
     Box(modifier = Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.TopCenter) {
-      Column(
-        modifier =
-          Modifier.fillMaxSize()
-            .widthIn(max = 720.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 32.dp),
+      LazyColumn(
+        modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Surface(
-            shape = CircleShape,
-            color = Color.Transparent,
-            modifier =
-              Modifier.size(48.dp)
-                .veyraMinimalSurface(cornerRadius = 24.dp),
+        item(key = "header") {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
-              Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+            Surface(
+              shape = CircleShape,
+              color = Color.Transparent,
+              modifier =
+                Modifier.size(48.dp)
+                  .veyraMinimalSurface(cornerRadius = 24.dp),
+            ) {
+              IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+              }
             }
+            Text(
+              "Ajustes y personalización",
+              style = MaterialTheme.typography.titleLarge,
+              fontWeight = FontWeight.SemiBold,
+            )
           }
-          Text(
-            "Ajustes y personalización",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-          )
         }
 
-        Column(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-          verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-          // 0. Ultra Optimization Mode
+        // 0. Ultra Optimization Mode
+        item(key = "ultra_optimization") {
           SettingsSectionCard(
             title = "Rendimiento extremo",
             icon = Icons.Outlined.Bolt,
@@ -201,12 +200,15 @@ fun SettingsScreen(
                 )
               }
               Switch(
-                checked = preferences.ultraOptimizationEnabled,
-                onCheckedChange = onToggleUltraOptimization,
+                checked = ultraDraft,
+                onCheckedChange = { enabled ->
+                  ultraDraft = enabled
+                  onToggleUltraOptimization(enabled)
+                },
                 modifier = Modifier.testTag("settings_ultra_optimization_switch"),
               )
             }
-            if (preferences.ultraOptimizationEnabled) {
+            if (ultraDraft) {
               Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -221,6 +223,9 @@ fun SettingsScreen(
               }
             }
           }
+        }
+
+        item(key = "appearance") {
 
           // 1. Minimalist Appearance & OLED customization
           SettingsSectionCard(
@@ -340,8 +345,10 @@ fun SettingsScreen(
               )
             }
           }
+        }
 
-          // 2. Toolbar Layout, Chrome Gestures & Tabs Customization
+        // 2. Toolbar Layout, Chrome Gestures & Tabs Customization
+        item(key = "toolbar_and_tabs") {
           SettingsSectionCard(
             title = "Barras, gestos y pestañas",
             icon = Icons.Outlined.ViewAgenda,
@@ -430,8 +437,10 @@ fun SettingsScreen(
               Text("Restablecer barras y menú de fábrica")
             }
           }
+        }
 
-          // 3. Start Page Modules & Custom Wallpaper
+        // 3. Start Page Modules & Custom Wallpaper
+        item(key = "home_and_wallpaper") {
           SettingsSectionCard(
             title = "Pantalla de inicio y fondo",
             icon = Icons.Outlined.Home,
@@ -494,8 +503,10 @@ fun SettingsScreen(
               }
             }
           }
+        }
 
-          // 4. Extensions Shortcut
+        // 4. Extensions Shortcut
+        item(key = "extensions") {
           SettingsSectionCard(
             title = "Extensiones (.xpi)",
             icon = Icons.Outlined.Extension,
@@ -518,8 +529,10 @@ fun SettingsScreen(
               Text("Gestionar extensiones")
             }
           }
+        }
 
-          // 5. Search Engine
+        // 5. Search Engine
+        item(key = "search_engine") {
           SettingsSectionCard(
             title = "Motor de búsqueda",
             icon = Icons.Outlined.Search,
@@ -557,8 +570,10 @@ fun SettingsScreen(
               )
             }
           }
+        }
 
-          // 6. Navigation & Startup
+        // 6. Navigation & Startup
+        item(key = "navigation_startup") {
           SettingsSectionCard(
             title = "Inicio y navegación",
             icon = Icons.Outlined.Public,
@@ -621,8 +636,10 @@ fun SettingsScreen(
               onUpdatePreferences { it.copy(warnDuplicateDownloads = v) }
             }
           }
+        }
 
-          // 7. Translation default
+        // 7. Translation default
+        item(key = "translation") {
           SettingsSectionCard(
             title = "Idioma de traducción predeterminado",
             icon = Icons.Outlined.Translate,
@@ -642,26 +659,30 @@ fun SettingsScreen(
               }
             }
           }
+        }
 
-          // 8. Account & Privacy shortcuts
-          OutlinedButton(
-            onClick = onOpenAccount,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_account_button"),
-          ) {
-            Icon(Icons.Outlined.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-            Text("Cuenta y sincronización")
-          }
+        // 8. Account & Privacy shortcuts
+        item(key = "account_and_privacy") {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+              onClick = onOpenAccount,
+              shape = RoundedCornerShape(18.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_account_button"),
+            ) {
+              Icon(Icons.Outlined.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.size(8.dp))
+              Text("Cuenta y sincronización")
+            }
 
-          OutlinedButton(
-            onClick = onOpenPrivacy,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_privacy_button"),
-          ) {
-            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-            Text("Abrir Privacidad y seguridad")
+            OutlinedButton(
+              onClick = onOpenPrivacy,
+              shape = RoundedCornerShape(18.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_privacy_button"),
+            ) {
+              Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.size(8.dp))
+              Text("Abrir Privacidad y seguridad")
+            }
           }
         }
       }

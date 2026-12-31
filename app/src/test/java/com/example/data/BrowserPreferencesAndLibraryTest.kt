@@ -142,6 +142,39 @@ class BrowserPreferencesAndLibraryTest {
     }
 
   @Test
+  fun `dataStore persists ordered custom home shortcuts and round-trips cleanly`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val file = File(context.cacheDir, "prefs_shortcuts_${System.nanoTime()}.preferences_pb")
+      val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+      val store = DataStoreBrowserPreferencesStore(dataStore)
+      val shortcuts =
+        listOf(
+          com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem(
+            id = "s1",
+            title = "Wattpad",
+            url = "https://www.wattpad.com",
+          ),
+          com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem(
+            id = "s2",
+            title = "GitHub",
+            url = "https://github.com",
+          ),
+        )
+
+      store.update { it.copy(homeShortcuts = shortcuts) }
+      val loaded = store.preferences.first()
+      assertEquals(shortcuts, loaded.homeShortcuts)
+
+      val encoded = com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem.encodeList(shortcuts)
+      assertEquals(
+        shortcuts,
+        com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem.decodeList(encoded),
+      )
+      file.delete()
+    }
+
+  @Test
   fun `toolbar layout editor moves omnibox and shortcuts, enforces limits, reorders menu, and resets`() =
     runTest(testDispatcher) {
       val context = ApplicationProvider.getApplicationContext<Context>()

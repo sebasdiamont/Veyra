@@ -270,20 +270,37 @@ class VeyraAppContainer(context: Context) {
   init {
     applicationScope.launch(Dispatchers.IO) {
       var lastUltraEnabled: Boolean? = null
+      var lastEngineKey: String? = null
+      var lastCustomTemplate: String? = null
+      var lastTrackingMode: String? = null
+      var lastThemeMode: String? = null
       preferencesStore.preferences.collect { prefs ->
         latestPreferences = prefs
-        val engine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
-        browserSessionManager.updateSearchEngine(engine)
-        geckoRuntimeProvider.applyUltraOptimization(prefs.ultraOptimizationEnabled)
-        if (prefs.ultraOptimizationEnabled && lastUltraEnabled == false) {
-          browserSessionManager.hibernateBackgroundTabs()
+        if (prefs.searchEngineKey != lastEngineKey || prefs.customSearchTemplate != lastCustomTemplate) {
+          lastEngineKey = prefs.searchEngineKey
+          lastCustomTemplate = prefs.customSearchTemplate
+          val engine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
+          browserSessionManager.updateSearchEngine(engine)
         }
-        lastUltraEnabled = prefs.ultraOptimizationEnabled
-        val mode =
-          TrackingProtectionMode.entries.firstOrNull { it.name == prefs.trackingProtectionMode }
-            ?: TrackingProtectionMode.STANDARD
-        geckoRuntimeProvider.applyTrackingProtection(mode)
-        geckoRuntimeProvider.applyPreferredColorScheme(prefs.themeModeKey)
+        if (prefs.ultraOptimizationEnabled != lastUltraEnabled) {
+          val wasEnabled = lastUltraEnabled == true
+          lastUltraEnabled = prefs.ultraOptimizationEnabled
+          geckoRuntimeProvider.applyUltraOptimization(prefs.ultraOptimizationEnabled)
+          if (prefs.ultraOptimizationEnabled && !wasEnabled) {
+            browserSessionManager.hibernateBackgroundTabs()
+          }
+        }
+        if (prefs.trackingProtectionMode != lastTrackingMode) {
+          lastTrackingMode = prefs.trackingProtectionMode
+          val mode =
+            TrackingProtectionMode.entries.firstOrNull { it.name == prefs.trackingProtectionMode }
+              ?: TrackingProtectionMode.STANDARD
+          geckoRuntimeProvider.applyTrackingProtection(mode)
+        }
+        if (prefs.themeModeKey != lastThemeMode) {
+          lastThemeMode = prefs.themeModeKey
+          geckoRuntimeProvider.applyPreferredColorScheme(prefs.themeModeKey)
+        }
       }
     }
     applicationScope.launch(Dispatchers.IO) {

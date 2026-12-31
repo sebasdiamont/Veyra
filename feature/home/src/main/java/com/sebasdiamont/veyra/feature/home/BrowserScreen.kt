@@ -168,6 +168,7 @@ fun BrowserScreen(
   onClearFindInPage: () -> Unit = {},
   onRefreshTranslationLanguages: () -> Unit = {},
   onTranslatePage: (String) -> Unit = {},
+  onTranslatePageWithSource: (String?, String) -> Unit = { _, target -> onTranslatePage(target) },
   onRestoreOriginalLanguage: () -> Unit = {},
   onToggleReaderMode: () -> Unit = {},
   onCloseReaderMode: () -> Unit = {},
@@ -220,11 +221,7 @@ fun BrowserScreen(
     }
   val displayDomain =
     remember(activeUrl) {
-      if (activeUrl.isBlank() || activeUrl == UrlInputParser.ABOUT_BLANK) {
-        ""
-      } else {
-        UrlInputParser.extractDomain(activeUrl).ifBlank { activeUrl }
-      }
+      formatOmniboxDisplayUrl(activeUrl)
     }
 
   var isOmniboxFocused by remember { mutableStateOf(false) }
@@ -234,7 +231,7 @@ fun BrowserScreen(
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showSecurityDialog by remember { mutableStateOf(false) }
   var showFindBar by remember { mutableStateOf(false) }
-  var showTranslationSheet by remember { mutableStateOf(false) }
+  var showTranslationBar by remember { mutableStateOf(false) }
   var isBottomBarCollapsed by remember { mutableStateOf(false) }
   var addressField by remember { mutableStateOf(TextFieldValue(activeUrl)) }
   var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
@@ -312,7 +309,13 @@ fun BrowserScreen(
       BrowserShortcutId.READER_MODE -> onToggleReaderMode()
       BrowserShortcutId.TRANSLATE -> {
         onRefreshTranslationLanguages()
-        showTranslationSheet = true
+        showTranslationBar = true
+        val target = activeTab?.translation?.targetLang?.takeIf { it.isNotBlank() }
+          ?: prefs.translationTargetLang.ifBlank { "es" }
+        val source = activeTab?.translation?.selectedSourceLang?.takeIf { it.isNotBlank() } ?: "auto"
+        if (activeTab?.translation?.isTranslated != true && activeTab?.translation?.isTranslating != true) {
+          onTranslatePageWithSource(source, target)
+        }
       }
       BrowserShortcutId.SAVE_READING_LIST -> onSaveCurrentPageToReadingList()
       BrowserShortcutId.HISTORY -> onOpenHistory()
@@ -338,16 +341,28 @@ fun BrowserScreen(
   val latestCanGoBack by rememberUpdatedState(uiState.canGoBackActiveTab)
   val latestIsEditMode by rememberUpdatedState(editState.isEditMode)
   val latestShowTutorial by rememberUpdatedState(editState.showTutorial)
+  val latestContextMenu by rememberUpdatedState(uiState.contextMenuState)
+  val latestTextSelection by rememberUpdatedState(uiState.textSelectionState)
+  val latestPermissionPrompt by rememberUpdatedState(uiState.pendingPermissionPrompt)
+  val latestDupDownload by rememberUpdatedState(uiState.duplicateDownloadPrompt)
+  val latestExtPrompt by rememberUpdatedState(uiState.pendingExtensionInstallPrompt)
+  val latestExtPopup by rememberUpdatedState(uiState.activeExtensionPopup)
   val latestShowOverflowMenu by rememberUpdatedState(showOverflowMenu)
   val latestShowTabsSheet by rememberUpdatedState(showTabsSheet)
   val latestShowBookmarksSheet by rememberUpdatedState(showBookmarksSheet)
   val latestShowExtensionsSheet by rememberUpdatedState(showExtensionsSheet)
-  val latestShowTranslationSheet by rememberUpdatedState(showTranslationSheet)
+  val latestShowTranslationBar by rememberUpdatedState(showTranslationBar)
   val latestShowSecurityDialog by rememberUpdatedState(showSecurityDialog)
   val latestReaderOpen by rememberUpdatedState(uiState.readerState.isOpen)
   val latestShowFindBar by rememberUpdatedState(showFindBar)
   val latestOmniboxFocused by rememberUpdatedState(isOmniboxFocused)
   val latestOnMarkTutorialSeen by rememberUpdatedState(onMarkToolbarTutorialSeen)
+  val latestOnDismissContextMenu by rememberUpdatedState(onDismissContextMenu)
+  val latestOnDismissTextSelection by rememberUpdatedState(onDismissTextSelection)
+  val latestOnAnswerPermission by rememberUpdatedState(onAnswerPermissionPrompt)
+  val latestOnDismissDupDownload by rememberUpdatedState(onDismissDuplicateDownload)
+  val latestOnAnswerExtPrompt by rememberUpdatedState(onAnswerExtensionInstallPrompt)
+  val latestOnDismissExtPopup by rememberUpdatedState(onDismissExtensionPopup)
   val latestOnCloseReaderMode by rememberUpdatedState(onCloseReaderMode)
   val latestOnClearFindInPage by rememberUpdatedState(onClearFindInPage)
   val latestOnOmniboxQueryChange by rememberUpdatedState(onOmniboxQueryChange)
@@ -361,12 +376,18 @@ fun BrowserScreen(
         latestOnMarkTutorialSeen()
       }
       latestIsEditMode -> editState.exitEditMode()
+      latestContextMenu != null -> latestOnDismissContextMenu()
+      latestTextSelection != null -> latestOnDismissTextSelection()
+      latestPermissionPrompt != null -> latestOnAnswerPermission(false, false)
+      latestDupDownload != null -> latestOnDismissDupDownload()
+      latestExtPrompt != null -> latestOnAnswerExtPrompt(false, false)
+      latestExtPopup != null -> latestOnDismissExtPopup()
       latestShowOverflowMenu -> showOverflowMenu = false
       latestShowTabsSheet -> showTabsSheet = false
       latestShowBookmarksSheet -> showBookmarksSheet = false
       latestShowExtensionsSheet -> showExtensionsSheet = false
-      latestShowTranslationSheet -> showTranslationSheet = false
       latestShowSecurityDialog -> showSecurityDialog = false
+      latestShowTranslationBar -> showTranslationBar = false
       latestReaderOpen -> latestOnCloseReaderMode()
       latestShowFindBar -> {
         showFindBar = false
@@ -656,31 +677,21 @@ fun BrowserScreen(
         )
       }
 
-      // Translated status strip
-      AnimatedVisibility(visible = activeTab?.translation?.isTranslated == true && !editState.isEditMode) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "Página traducida a ${activeTab?.translation?.targetLang?.uppercase().orEmpty()}",
-              style = MaterialTheme.typography.labelMedium,
-            )
-            Text(
-              text = "Original",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.primary,
-              modifier =
-                Modifier.heightIn(min = 48.dp)
-                  .clickable { onRestoreOriginalLanguage() }
-                  .padding(horizontal = 10.dp, vertical = 12.dp),
-            )
-          }
+      // Chrome-style inline translation bar (no translate.goog redirects)
+      val activeTranslation = activeTab?.translation
+      val shouldShowTranslationBar =
+        !editState.isEditMode &&
+          (showTranslationBar || activeTranslation?.isTranslated == true || activeTranslation?.isTranslating == true)
+      AnimatedVisibility(visible = shouldShowTranslationBar && activeTab != null) {
+        if (activeTab != null) {
+          ChromeTranslationBar(
+            translationState = activeTab.translation,
+            availableLanguages = uiState.translationLanguages,
+            defaultTargetLang = prefs.translationTargetLang,
+            onTranslate = { source, target -> onTranslatePageWithSource(source, target) },
+            onRestoreOriginal = onRestoreOriginalLanguage,
+            onClose = { showTranslationBar = false },
+          )
         }
       }
 
@@ -1073,16 +1084,7 @@ fun BrowserScreen(
     )
   }
 
-  if (showTranslationSheet && activeTab != null) {
-    TranslationSheet(
-      translationState = activeTab.translation,
-      availableLanguages = uiState.translationLanguages,
-      defaultTargetLang = prefs.translationTargetLang,
-      onTranslate = onTranslatePage,
-      onRestoreOriginal = onRestoreOriginalLanguage,
-      onDismiss = { showTranslationSheet = false },
-    )
-  }
+  // Translation now uses the inline ChromeTranslationBar directly beneath the top bar.
 
   uiState.contextMenuState?.let { ctx ->
     PageContextMenuSheet(
@@ -1508,7 +1510,6 @@ private fun GeckoViewSurface(
     factory = { context ->
       GeckoView(context).also { view ->
         view.setBackgroundColor(surfaceBackgroundColor)
-        view.coverUntilFirstPaint(surfaceBackgroundColor)
         viewRef = view
         onViewChanged(view)
         view.setSession(session)
@@ -1521,13 +1522,28 @@ private fun GeckoViewSurface(
       }
       view.setBackgroundColor(surfaceBackgroundColor)
       if (view.session !== session) {
-        view.coverUntilFirstPaint(surfaceBackgroundColor)
         if (view.session != null) view.releaseSession()
         view.setSession(session)
       }
     },
     modifier = modifier,
   )
+}
+
+private fun formatOmniboxDisplayUrl(rawUrl: String): String {
+  val trimmed = rawUrl.trim()
+  if (trimmed.isEmpty() || trimmed.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) {
+    return ""
+  }
+  val parsed = runCatching { java.net.URI(trimmed) }.getOrNull()
+  val host =
+    parsed?.host
+      ?.removePrefix("www.")
+      ?.takeIf { it.isNotBlank() }
+      ?: UrlInputParser.extractDomain(trimmed).removePrefix("www.")
+  if (host.isBlank()) return trimmed
+  val path = parsed?.rawPath?.trimEnd('/').orEmpty()
+  return if (path.isEmpty()) host else "$host$path"
 }
 
 @Composable

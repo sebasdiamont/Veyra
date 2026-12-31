@@ -47,11 +47,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -565,6 +568,219 @@ fun TextSelectionSheet(
   }
 }
 
+@Composable
+fun ChromeTranslationBar(
+  translationState: PageTranslationState,
+  availableLanguages: List<TranslationLanguageOption>,
+  defaultTargetLang: String,
+  onTranslate: (sourceLang: String?, targetLang: String) -> Unit,
+  onRestoreOriginal: () -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var sourceLang by remember(translationState.selectedSourceLang) {
+    mutableStateOf(translationState.selectedSourceLang.ifBlank { "auto" })
+  }
+  var targetLang by remember(translationState.targetLang, defaultTargetLang) {
+    mutableStateOf(translationState.targetLang.ifBlank { defaultTargetLang.ifBlank { "es" } })
+  }
+  var showSourceMenu by remember { mutableStateOf(false) }
+  var showTargetMenu by remember { mutableStateOf(false) }
+
+  val sourceOptions =
+    remember(availableLanguages) {
+      listOf(TranslationLanguageOption("auto", "Detectar idioma")) + availableLanguages
+    }
+  val sourceLabel =
+    remember(sourceLang, sourceOptions, translationState.detectedSourceLang) {
+      if (sourceLang.equals("auto", ignoreCase = true)) {
+        val detected = translationState.detectedSourceLang
+        if (!detected.isNullOrBlank()) {
+          val match = availableLanguages.firstOrNull { it.code.equals(detected, ignoreCase = true) }
+          "Detectar (${match?.displayName ?: detected.uppercase()})"
+        } else {
+          "Detectar"
+        }
+      } else {
+        sourceOptions.firstOrNull { it.code.equals(sourceLang, ignoreCase = true) }?.displayName
+          ?: sourceLang.uppercase()
+      }
+    }
+  val targetLabel =
+    remember(targetLang, availableLanguages) {
+      availableLanguages.firstOrNull { it.code.equals(targetLang, ignoreCase = true) }?.displayName
+        ?: targetLang.uppercase()
+    }
+
+  Surface(
+    modifier = modifier.fillMaxWidth().testTag("chrome_translation_bar"),
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 2.dp,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Translate,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+
+        // Source language picker
+        Box {
+          TextButton(
+            onClick = { showSourceMenu = true },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("translate_source_button"),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            Text(
+              text = sourceLabel,
+              style = MaterialTheme.typography.labelLarge,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+              Icons.Rounded.KeyboardArrowDown,
+              contentDescription = "Elegir idioma de origen",
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          DropdownMenu(
+            expanded = showSourceMenu,
+            onDismissRequest = { showSourceMenu = false },
+          ) {
+            sourceOptions.forEach { option ->
+              DropdownMenuItem(
+                text = { Text(option.displayName) },
+                onClick = {
+                  showSourceMenu = false
+                  sourceLang = option.code
+                  onTranslate(option.code, targetLang)
+                },
+              )
+            }
+          }
+        }
+
+        Text(
+          text = "→",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Target language picker
+        Box(modifier = Modifier.weight(1f)) {
+          TextButton(
+            onClick = { showTargetMenu = true },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("translate_target_button"),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            Text(
+              text = targetLabel,
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+              Icons.Rounded.KeyboardArrowDown,
+              contentDescription = "Elegir idioma de destino",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          DropdownMenu(
+            expanded = showTargetMenu,
+            onDismissRequest = { showTargetMenu = false },
+          ) {
+            availableLanguages.forEach { option ->
+              DropdownMenuItem(
+                text = { Text(option.displayName) },
+                onClick = {
+                  showTargetMenu = false
+                  targetLang = option.code
+                  onTranslate(sourceLang, option.code)
+                },
+              )
+            }
+          }
+        }
+
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier.testTag("translate_close_button"),
+        ) {
+          Icon(
+            Icons.Rounded.Close,
+            contentDescription = "Cerrar barra de traducción",
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      // Toggle pills: Original / Traducido + status/retry
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = !translationState.isTranslated && !translationState.isTranslating,
+          onClick = { if (translationState.isTranslated || translationState.isTranslating) onRestoreOriginal() },
+          label = { Text("Original") },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("translate_original_chip"),
+        )
+        FilterChip(
+          selected = translationState.isTranslated || translationState.isTranslating,
+          onClick = { onTranslate(sourceLang, targetLang) },
+          label = {
+            Text(
+              if (translationState.isTranslating) "Traduciendo…" else "Traducido",
+            )
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("translate_apply_chip"),
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        if (translationState.errorMessage != null) {
+          TextButton(
+            onClick = { onTranslate(sourceLang, targetLang) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("translate_retry_button"),
+          ) {
+            Text("Reintentar", color = MaterialTheme.colorScheme.error)
+          }
+        }
+      }
+
+      if (translationState.isTranslating) {
+        LinearProgressIndicator(
+          modifier = Modifier.fillMaxWidth().height(2.dp),
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+
+      translationState.errorMessage?.let { errorMsg ->
+        Text(
+          text = errorMsg,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+      }
+
+      HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+      )
+    }
+  }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TranslationSheet(
@@ -598,7 +814,7 @@ fun TranslationSheet(
               if (detectedLang != null) {
                 "Idioma detectado: ${detectedLang.uppercase()}"
               } else {
-                "Traductor de Google (como en Google Chrome)"
+                "Traducción integrada en el dispositivo"
               },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

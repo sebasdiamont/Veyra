@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
+import com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraBrandMark
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
@@ -124,6 +125,7 @@ fun HomeScreen(
   onOpenSettings: () -> Unit = {},
   onOpenAccount: () -> Unit = {},
   onOpenTabs: () -> Unit = {},
+  onSaveHomeShortcuts: (List<HomeShortcutItem>) -> Unit = {},
   onPrewarmSession: () -> Unit = {},
   contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
@@ -150,6 +152,7 @@ fun HomeScreen(
   var omniboxText by remember { mutableStateOf("") }
   var isOmniboxFocused by remember { mutableStateOf(false) }
   var omniboxError by remember { mutableStateOf<String?>(null) }
+  var showShortcutsEditor by remember { mutableStateOf(false) }
 
   val wallpaperBitmap by
     produceState<Bitmap?>(
@@ -569,9 +572,22 @@ fun HomeScreen(
             }
           }
 
+          // Subtle visual divider + editable custom shortcuts (accessible in BOTH normal & ultra mode)
+          Spacer(modifier = Modifier.height(22.dp))
+          HomeShortcutsSection(
+            shortcuts = preferences.homeShortcuts,
+            labelColor = heroTextColor,
+            mutedColor = heroMutedColor,
+            dividerColor =
+              if (hasWallpaper) Color.White.copy(alpha = 0.28f)
+              else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+            onOpenShortcut = { item -> onSubmitBrowserInput(item.url) },
+            onEditClick = { showShortcutsEditor = true },
+          )
+
           // Optional quick actions row (Privado, Extensiones, Biblioteca, Descargas, Privacidad)
           if (preferences.showHomeQuickActions) {
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(22.dp))
             Row(
               modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
               horizontalArrangement = Arrangement.SpaceEvenly,
@@ -674,6 +690,14 @@ fun HomeScreen(
           isBusy = uiState.isClaimBusy,
           onConfirm = onConfirmClaimUnownedData,
           onDecline = onDeclineClaimUnownedData,
+        )
+      }
+
+      if (showShortcutsEditor) {
+        HomeShortcutsEditorDialog(
+          initialShortcuts = preferences.homeShortcuts,
+          onSave = onSaveHomeShortcuts,
+          onDismiss = { showShortcutsEditor = false },
         )
       }
     }

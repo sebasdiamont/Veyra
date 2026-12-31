@@ -444,4 +444,19 @@ class BrowserSessionManagerTest {
     assertTrue(UrlInputParser.isTrustedAuthHost("https://accounts.google.com/ServiceLogin"))
     assertFalse(UrlInputParser.isTrustedAuthHost("https://evil-accounts.google.com.attacker.test"))
   }
+
+  @Test
+  fun `goBack returns to previous tab in tabBackStack when history is empty and no opener exists`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(initialUrl = "https://www.google.com/search?q=wattpad")
+    val tab2 = harness.manager.createTab(initialUrl = "https://www.wattpad.com", select = true)
+    assertEquals(tab2, harness.manager.snapshot.value.activeTabId)
+    assertTrue(harness.manager.snapshot.value.hasPreviousTabInStack)
+    assertTrue(harness.manager.canGoBackOrReturnToOpener(tab2))
+
+    harness.manager.goBack(tab2)
+    assertEquals(tab1, harness.manager.snapshot.value.activeTabId)
+    assertNotNull(harness.manager.getTabState(tab2))
+    assertFalse(harness.manager.snapshot.value.hasPreviousTabInStack)
+  }
 }

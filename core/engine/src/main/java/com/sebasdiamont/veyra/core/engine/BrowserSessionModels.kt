@@ -124,11 +124,12 @@ data class TranslationLanguageOption(
   val displayName: String,
 )
 
-/** Active page translation state for Chrome-style Google Translate and GeckoView integration. */
+/** Active page translation state for inline GeckoView translation. */
 data class PageTranslationState(
   val isOfferAvailable: Boolean = false,
   val isEngineSupported: Boolean = true,
   val detectedSourceLang: String? = null,
+  val selectedSourceLang: String = "auto",
   val targetLang: String = "es",
   val isTranslated: Boolean = false,
   val isTranslating: Boolean = false,
@@ -242,6 +243,7 @@ data class BrowserSessionSnapshot(
   val activeTabId: BrowserTabId? = null,
   val groups: List<TabGroup> = emptyList(),
   val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
+  val hasPreviousTabInStack: Boolean = false,
 ) {
   val activeTab: BrowserTabState?
     get() = activeTabId?.let { id -> tabs.firstOrNull { it.id == id } }
