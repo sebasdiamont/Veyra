@@ -90,6 +90,13 @@ class GeckoTabSessionController(
   private var sessionTranslation: TranslationsController.SessionTranslation? = null
   private var closed: Boolean = false
   private var pendingSerializedState: String? = null
+  private var latestSessionState: SessionState? = null
+  private var pendingActive: Boolean = false
+  private var pendingPriorityHigh: Boolean = false
+  private var blockedTrackerCount: Int = 0
+  private var lastEmittedBlockedCount: Int = 0
+  private var lastBlockedEmitMillis: Long = 0L
+  private var lastEmittedProgress: Int = -1
 
   private val navigationDelegate =
     object : NavigationDelegate {
@@ -103,6 +110,11 @@ class GeckoTabSessionController(
         val nextUrl = url?.trim().orEmpty()
         updateState { current ->
           val changed = nextUrl.isNotEmpty() && nextUrl != current.url
+          if (changed) {
+            blockedTrackerCount = 0
+            lastEmittedBlockedCount = 0
+            lastBlockedEmitMillis = 0L
+          }
           val shouldClearError =
             current.error != null &&
               nextUrl.isNotEmpty() &&
@@ -200,15 +212,22 @@ class GeckoTabSessionController(
 
       override fun onProgressChange(session: GeckoSession, progress: Int) {
         if (closed) return
-        updateState { it.copy(progress = progress.coerceIn(0, 100)) }
+        val clamped = progress.coerceIn(0, 100)
+        // Throttle tiny progress deltas to prevent excessive Compose recompositions during load.
+        val isBoundary = clamped == 0 || clamped == 100
+        if (!isBoundary && kotlin.math.abs(clamped - lastEmittedProgress) < 4) return
+        lastEmittedProgress = clamped
+        updateState { it.copy(progress = clamped) }
       }
 
       override fun onPageStop(session: GeckoSession, success: Boolean) {
         if (closed) return
+        if (success) lastEmittedProgress = 100
         updateState { current ->
           current.copy(
             isLoading = false,
             progress = if (success) 100 else current.progress,
+            blockedTrackersCount = blockedTrackerCount,
           )
         }
       }
@@ -226,8 +245,8 @@ class GeckoTabSessionController(
         sessionState: SessionState,
       ) {
         if (closed || isPrivate) return
-        val serialized = sessionState.toString()
-        updateState { it.copy(serializedSessionState = serialized) }
+        // Avoid expensive JSON serialization on every scroll/DOM tick; flush lazily when persisting.
+        latestSessionState = sessionState
       }
     }
 
@@ -304,7 +323,14 @@ class GeckoTabSessionController(
         event: ContentBlocking.BlockEvent,
       ) {
         if (closed) return
-        updateState { it.copy(blockedTrackersCount = it.blockedTrackersCount + 1) }
+        blockedTrackerCount += 1
+        val now = System.currentTimeMillis()
+        val count = blockedTrackerCount
+        if (count <= 5 || count - lastEmittedBlockedCount >= 3 || now - lastBlockedEmitMillis >= 120L) {
+          lastEmittedBlockedCount = count
+          lastBlockedEmitMillis = now
+          updateState { it.copy(blockedTrackersCount = count) }
+        }
       }
     }
 
@@ -455,6 +481,10 @@ class GeckoTabSessionController(
     try {
       val runtime = runtimeProvider.getOrCreateRuntime()
       currentSession.open(runtime)
+      currentSession.setActive(pendingActive)
+      currentSession.setPriorityHint(
+        if (pendingPriorityHigh) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+      )
       pendingSerializedState?.let { serialized ->
         pendingSerializedState = null
         SessionState.fromString(serialized)?.let { currentSession.restoreState(it) }
@@ -724,9 +754,37 @@ class GeckoTabSessionController(
     updateState { it.copy(groupId = groupId) }
   }
 
+  override fun setSessionActive(active: Boolean) {
+    if (closed) return
+    if (pendingActive == active && session?.isOpen != true) return
+    pendingActive = active
+    session?.takeIf { it.isOpen }?.setActive(active)
+  }
+
+  override fun setPriorityHigh(high: Boolean) {
+    if (closed) return
+    if (pendingPriorityHigh == high && session?.isOpen != true) return
+    pendingPriorityHigh = high
+    session?.takeIf { it.isOpen }?.setPriorityHint(
+      if (high) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
+    )
+  }
+
+  override fun flushSessionState(): String? {
+    if (isPrivate) return null
+    val raw = latestSessionState ?: return pendingSerializedState ?: _state.value.serializedSessionState
+    val serialized = runCatching { raw.toString() }.getOrNull() ?: return _state.value.serializedSessionState
+    if (serialized != _state.value.serializedSessionState) {
+      updateState { it.copy(serializedSessionState = serialized) }
+    }
+    return serialized
+  }
+
   override fun close() {
     if (closed) return
     closed = true
+    latestSessionState = null
+    pendingSerializedState = null
     disposeCurrentSession()
     updateState {
       it.copy(isSessionOpen = false, isLoading = false, canGoBack = false, canGoForward = false)
@@ -835,20 +893,24 @@ private fun Int.toBrowserPermissionKind(): BrowserPermissionKind? =
     else -> null
   }
 
+private val UTF8_FILENAME_REGEX = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE)
+private val PLAIN_FILENAME_REGEX = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
+private val UNSAFE_FILENAME_CHARS_REGEX = Regex("[\\\\/:*?\"<>|]")
+
 private fun extractFileName(
   uri: String,
   contentDisposition: String?,
   mimeType: String?,
 ): String {
   if (!contentDisposition.isNullOrBlank()) {
-    val utf8Match = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(contentDisposition)
+    val utf8Match = UTF8_FILENAME_REGEX.find(contentDisposition)
     if (utf8Match != null) {
       val decoded = runCatching {
         URLDecoder.decode(utf8Match.groupValues[1].trim(), StandardCharsets.UTF_8.name())
       }.getOrNull()
       if (!decoded.isNullOrBlank()) return sanitizeFileName(decoded)
     }
-    val plainMatch = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(contentDisposition)
+    val plainMatch = PLAIN_FILENAME_REGEX.find(contentDisposition)
     if (plainMatch != null) {
       val candidate = plainMatch.groupValues[1].trim()
       if (candidate.isNotBlank()) return sanitizeFileName(candidate)
@@ -874,7 +936,7 @@ private fun extractFileName(
 }
 
 private fun sanitizeFileName(raw: String): String =
-  raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "descarga_veyra.bin" }
+  raw.replace(UNSAFE_FILENAME_CHARS_REGEX, "_").trim().ifBlank { "descarga_veyra.bin" }
 
 private fun WebRequestError.toBrowserLoadError(uri: String?): BrowserLoadError {
   val mappedCategory =

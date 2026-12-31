@@ -49,6 +49,12 @@ class GeckoRuntimeProvider(
             .globalPrivacyControlEnabled(true)
             .contentBlocking(contentBlocking)
             .translationsOfferPopup(false)
+            // Fenix / Brave / Chrome-grade runtime optimizations verified against GeckoView 162.0:
+            .lowMemoryDetection(true)
+            .extensionsProcessEnabled(false)
+            .aboutConfigEnabled(false)
+            .glMsaaLevel(0)
+            .preferredColorScheme(pendingColorScheme)
             .build()
         val created = GeckoRuntime.create(appContext, settings)
         runtimeInstance = created
@@ -59,6 +65,20 @@ class GeckoRuntimeProvider(
         throw t
       }
     }
+  }
+
+  @Volatile private var pendingColorScheme: Int = GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+
+  /** Synchronizes CSS `prefers-color-scheme` with Veyra's theme mode (Safari/Chrome/Firefox parity). */
+  fun applyPreferredColorScheme(themeModeKey: String) {
+    val scheme =
+      when (themeModeKey) {
+        "LIGHT" -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+        "DARK" -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+        else -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+      }
+    pendingColorScheme = scheme
+    runtimeInstance?.settings?.setPreferredColorScheme(scheme)
   }
 
   fun currentRuntimeOrNull(): GeckoRuntime? = runtimeInstance
@@ -73,18 +93,23 @@ class GeckoRuntimeProvider(
         cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
         cb.setAntiTracking(ContentBlocking.AntiTracking.NONE)
         cb.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+        cb.setCookiePurging(false)
       }
       TrackingProtectionMode.STANDARD -> {
         cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
         cb.setAntiTracking(ContentBlocking.AntiTracking.DEFAULT)
         cb.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+        cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
         cb.setStrictSocialTrackingProtection(false)
+        cb.setCookiePurging(true)
       }
       TrackingProtectionMode.STRICT -> {
         cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
         cb.setAntiTracking(ContentBlocking.AntiTracking.STRICT)
         cb.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+        cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
         cb.setStrictSocialTrackingProtection(true)
+        cb.setCookiePurging(true)
         cb.setQueryParameterStrippingEnabled(true)
         cb.setQueryParameterStrippingPrivateBrowsingEnabled(true)
       }
@@ -201,17 +226,22 @@ class GeckoRuntimeProvider(
         builder.enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
         builder.antiTracking(ContentBlocking.AntiTracking.NONE)
         builder.cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+        builder.cookiePurging(false)
       }
       TrackingProtectionMode.STANDARD -> {
         builder.enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
         builder.antiTracking(ContentBlocking.AntiTracking.DEFAULT)
         builder.cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+        builder.cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+        builder.cookiePurging(true)
       }
       TrackingProtectionMode.STRICT -> {
         builder.enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
         builder.antiTracking(ContentBlocking.AntiTracking.STRICT)
         builder.cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+        builder.cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
         builder.strictSocialTrackingProtection(true)
+        builder.cookiePurging(true)
         builder.queryParameterStrippingEnabled(true)
         builder.queryParameterStrippingPrivateBrowsingEnabled(true)
       }

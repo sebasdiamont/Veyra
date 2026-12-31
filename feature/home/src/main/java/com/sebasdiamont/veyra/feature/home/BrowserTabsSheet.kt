@@ -57,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +129,7 @@ fun BrowserTabsOverviewSheet(
 
   val normalCount = remember(tabs) { tabs.count { !it.isPrivate } }
   val privateCount = remember(tabs) { tabs.count { it.isPrivate } }
+  val groupsById = remember(groups) { groups.associateBy { it.id } }
   val isPrivateView = segment == TabSwitcherSegment.PRIVATE
 
   val filteredTabs =
@@ -418,10 +420,12 @@ fun BrowserTabsOverviewSheet(
                   Icons.Rounded.Close,
                   contentDescription = "Eliminar grupo ${group.name}",
                   modifier =
-                    Modifier.size(16.dp).clickable {
-                      if (selectedGroupFilter == group.id) selectedGroupFilter = null
-                      onDeleteGroup(group.id)
-                    },
+                    Modifier.minimumInteractiveComponentSize()
+                      .size(16.dp)
+                      .clickable {
+                        if (selectedGroupFilter == group.id) selectedGroupFilter = null
+                        onDeleteGroup(group.id)
+                      },
                 )
               },
               modifier = Modifier.heightIn(min = 48.dp),
@@ -489,13 +493,17 @@ fun BrowserTabsOverviewSheet(
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 20.dp),
         ) {
-          items(filteredTabs, key = { it.id.value }) { tab ->
+          items(
+            items = filteredTabs,
+            key = { it.id.value },
+            contentType = { "tab_card" },
+          ) { tab ->
             ChromeTabCard(
               tab = tab,
               isActive = tab.id == activeTabId,
               isDark = isDark || isPrivateView,
               groups = groups,
-              groupColor = groups.firstOrNull { it.id == tab.groupId }?.color?.toComposeColor(),
+              groupColor = tab.groupId?.let { groupsById[it]?.color?.toComposeColor() },
               thumbnail = remember(tab.id, thumbnailsVersion) { thumbnailProvider(tab.id) },
               onSelect = { onSelectTab(tab.id) },
               onClose = { onCloseTab(tab.id) },

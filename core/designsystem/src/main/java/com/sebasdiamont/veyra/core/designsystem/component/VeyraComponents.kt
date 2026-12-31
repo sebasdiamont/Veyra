@@ -1,7 +1,6 @@
 package com.sebasdiamont.veyra.core.designsystem.component
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -39,35 +39,42 @@ fun VeyraAmbientBackground(
 ) {
   val background = MaterialTheme.colorScheme.background
   val extended = VeyraTheme.extendedColors
+  val glowPrimary = extended.glowPrimary
+  val glowSecondary = extended.glowSecondary
 
-  Box(modifier = modifier.fillMaxSize().background(background)) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(extended.glowPrimary, Color.Transparent),
-            center = Offset(size.width * 0.22f, size.height * 0.14f),
-            radius = size.maxDimension * 0.62f,
-          ),
-        radius = size.maxDimension * 0.62f,
-        center = Offset(size.width * 0.22f, size.height * 0.14f),
-      )
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(extended.glowSecondary, Color.Transparent),
-            center = Offset(size.width * 0.88f, size.height * 0.82f),
-            radius = size.maxDimension * 0.48f,
-          ),
-        radius = size.maxDimension * 0.48f,
-        center = Offset(size.width * 0.88f, size.height * 0.82f),
-      )
-    }
+  Box(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .background(background)
+        .drawWithCache {
+          val primaryCenter = Offset(size.width * 0.22f, size.height * 0.14f)
+          val primaryRadius = size.maxDimension * 0.62f
+          val primaryBrush =
+            Brush.radialGradient(
+              colors = listOf(glowPrimary, Color.Transparent),
+              center = primaryCenter,
+              radius = primaryRadius,
+            )
+          val secondaryCenter = Offset(size.width * 0.88f, size.height * 0.82f)
+          val secondaryRadius = size.maxDimension * 0.48f
+          val secondaryBrush =
+            Brush.radialGradient(
+              colors = listOf(glowSecondary, Color.Transparent),
+              center = secondaryCenter,
+              radius = secondaryRadius,
+            )
+          onDrawBehind {
+            drawCircle(brush = primaryBrush, radius = primaryRadius, center = primaryCenter)
+            drawCircle(brush = secondaryBrush, radius = secondaryRadius, center = secondaryCenter)
+          }
+        },
+  ) {
     content()
   }
 }
 
-/** Custom geometric Veyra "V" ribbon emblem rendered natively with Compose Canvas. */
+/** Custom geometric Veyra "V" ribbon emblem rendered natively with Compose drawWithCache. */
 @Composable
 fun VeyraBrandMark(
   contentDescription: String,
@@ -85,39 +92,40 @@ fun VeyraBrandMark(
     color = primaryContainer.copy(alpha = 0.65f),
     border = BorderStroke(1.dp, primary.copy(alpha = 0.35f)),
   ) {
-    Canvas(modifier = Modifier.fillMaxSize().padding(size * 0.22f)) {
-      val w = this.size.width
-      val h = this.size.height
-      val strokeWidth = w * 0.16f
-
-      val arcPath =
-        Path().apply {
-          moveTo(w * 0.08f, h * 0.86f)
-          cubicTo(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.22f, w * 0.92f, h * 0.86f)
-        }
-      drawPath(
-        path = arcPath,
-        color = primary.copy(alpha = 0.42f),
-        style = Stroke(width = strokeWidth * 0.75f, cap = StrokeCap.Round),
-      )
-
-      val chevronPath =
-        Path().apply {
-          moveTo(w * 0.16f, h * 0.20f)
-          lineTo(w * 0.50f, h * 0.84f)
-          lineTo(w * 0.84f, h * 0.20f)
-        }
-      drawPath(
-        path = chevronPath,
-        brush = Brush.linearGradient(colors = listOf(onPrimaryContainer, primary)),
-        style =
-          Stroke(
-            width = strokeWidth,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-          ),
-      )
-    }
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .padding(size * 0.22f)
+          .drawWithCache {
+            val w = this.size.width
+            val h = this.size.height
+            val strokeWidth = w * 0.16f
+            val arcColor = primary.copy(alpha = 0.42f)
+            val arcPath =
+              Path().apply {
+                moveTo(w * 0.08f, h * 0.86f)
+                cubicTo(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.22f, w * 0.92f, h * 0.86f)
+              }
+            val arcStroke = Stroke(width = strokeWidth * 0.75f, cap = StrokeCap.Round)
+            val chevronPath =
+              Path().apply {
+                moveTo(w * 0.16f, h * 0.20f)
+                lineTo(w * 0.50f, h * 0.84f)
+                lineTo(w * 0.84f, h * 0.20f)
+              }
+            val chevronBrush = Brush.linearGradient(colors = listOf(onPrimaryContainer, primary))
+            val chevronStroke =
+              Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+              )
+            onDrawBehind {
+              drawPath(path = arcPath, color = arcColor, style = arcStroke)
+              drawPath(path = chevronPath, brush = chevronBrush, style = chevronStroke)
+            }
+          }
+    )
   }
 }
 

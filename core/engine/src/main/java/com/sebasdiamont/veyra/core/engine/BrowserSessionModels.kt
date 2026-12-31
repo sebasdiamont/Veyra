@@ -396,6 +396,15 @@ interface TabSessionHandle {
 
   fun setGroupId(groupId: TabGroupId?) = Unit
 
+  /** Mirrors GeckoView's `setActive` so background tabs suspend non-essential rendering work. */
+  fun setSessionActive(active: Boolean) = Unit
+
+  /** Mirrors GeckoView's `setPriorityHint` so Android's LMK protects the visible foreground tab. */
+  fun setPriorityHigh(high: Boolean) = Unit
+
+  /** Lazily serializes the current session state only when persisting or restoring a closed tab. */
+  fun flushSessionState(): String? = state.value.serializedSessionState
+
   fun asGeckoSessionOrNull(): GeckoSession?
 }
 

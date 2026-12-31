@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
             onBrowserReloadOrStop = browserViewModel::reloadOrStop,
             onBrowserRetryCurrentTab = browserViewModel::reload,
             onNewTab = { priv, gid -> browserViewModel.openNewTab(isPrivate = priv, groupId = gid) },
+            onOpenUrlInNewTab = browserViewModel::openUrlInNewTab,
             onOpenBackgroundTab = { url -> browserViewModel.openNewTab(initialUrl = url, select = false) },
             onSelectTab = browserViewModel::selectTab,
             onCloseTab = browserViewModel::closeTab,

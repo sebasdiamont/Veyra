@@ -63,6 +63,7 @@ class BrowserSessionManager(
   private val closedTabs = ArrayDeque<ClosedTabSnapshot>()
   private val thumbnails = LinkedHashMap<BrowserTabId, Bitmap>(16, 0.75f, true)
   private var activeTabId: BrowserTabId? = null
+  private var appInForeground: Boolean = true
 
   private val _snapshot = MutableStateFlow(BrowserSessionSnapshot())
   val snapshot: StateFlow<BrowserSessionSnapshot> = _snapshot.asStateFlow()
@@ -72,6 +73,17 @@ class BrowserSessionManager(
 
   val activeTab: BrowserTabState?
     get() = _snapshot.value.activeTab
+
+  /** Notifies GeckoView sessions when the app moves to/from background to cut CPU, GPU, and RAM use. */
+  fun setAppInForeground(inForeground: Boolean) {
+    val assignments =
+      synchronized(lock) {
+        if (appInForeground == inForeground) return
+        appInForeground = inForeground
+        collectSessionPriorityAssignmentsLocked()
+      }
+    applySessionPriorityAssignments(assignments)
+  }
 
   fun updateSearchEngine(searchEngine: SearchEngineConfig) {
     urlInputParser = UrlInputParser(searchEngine)
@@ -122,29 +134,32 @@ class BrowserSessionManager(
         )
       }
 
-    synchronized(lock) {
-      handles[tabId] = handle
-      val validOpenerId = openerTabId?.takeIf { it != tabId && handles.containsKey(it) }
-      tabStates[tabId] =
-        handle.state.value.let { base ->
-          if (sessionFactory is AdvancedTabSessionFactory) {
-            base.copy(openerTabId = validOpenerId)
-          } else {
-            base.copy(
-              isPrivate = isPrivate,
-              isDesktopMode = isDesktopMode,
-              groupId = effectiveGroupId,
-              openerTabId = validOpenerId,
-            )
+    val priorityAssignments =
+      synchronized(lock) {
+        handles[tabId] = handle
+        val validOpenerId = openerTabId?.takeIf { it != tabId && handles.containsKey(it) }
+        tabStates[tabId] =
+          handle.state.value.let { base ->
+            if (sessionFactory is AdvancedTabSessionFactory) {
+              base.copy(openerTabId = validOpenerId)
+            } else {
+              base.copy(
+                isPrivate = isPrivate,
+                isDesktopMode = isDesktopMode,
+                groupId = effectiveGroupId,
+                openerTabId = validOpenerId,
+              )
+            }
           }
+        if (select || activeTabId == null) {
+          activeTabId = tabId
+          handle.markActive(now)
+          tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
         }
-      if (select || activeTabId == null) {
-        activeTabId = tabId
-        handle.markActive(now)
-        tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
+        publishLocked()
+        collectSessionPriorityAssignmentsLocked()
       }
-      publishLocked()
-    }
+    applySessionPriorityAssignments(priorityAssignments)
 
     if (!restoredSessionState.isNullOrBlank() && !isPrivate) {
       handle.restoreSessionState(restoredSessionState)
@@ -168,18 +183,28 @@ class BrowserSessionManager(
         target
       }
     handle.markActive(clockMillis())
-    synchronized(lock) {
-      if (handles.containsKey(tabId)) {
-        tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
+    val assignments =
+      synchronized(lock) {
+        if (handles.containsKey(tabId)) {
+          tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
+        }
+        publishLocked()
+        collectSessionPriorityAssignmentsLocked()
       }
-      publishLocked()
-    }
+    applySessionPriorityAssignments(assignments)
     return true
   }
 
   /** Closes a single tab, saves a restore snapshot for non-private tabs, and disposes its session. */
   fun closeTab(tabId: BrowserTabId): Boolean {
-    val removedHandle =
+    val handleToFlush = synchronized(lock) { handles[tabId] }
+    val flushedSessionState =
+      if (handleToFlush != null && synchronized(lock) { tabStates[tabId]?.isPrivate == false }) {
+        handleToFlush.flushSessionState()
+      } else {
+        null
+      }
+    val (removedHandle, priorityAssignments) =
       synchronized(lock) {
         val orderedIds = handles.keys.toList()
         val removedIndex = orderedIds.indexOf(tabId)
@@ -196,7 +221,7 @@ class BrowserSessionManager(
               title = previousState.displayTitle,
               isDesktopMode = previousState.isDesktopMode,
               groupId = previousState.groupId,
-              serializedSessionState = previousState.serializedSessionState,
+              serializedSessionState = flushedSessionState ?: previousState.serializedSessionState,
               closedAtMillis = clockMillis(),
             )
           )
@@ -233,10 +258,11 @@ class BrowserSessionManager(
         }
 
         publishLocked()
-        handle
+        handle to collectSessionPriorityAssignmentsLocked()
       }
 
     removedHandle?.close()
+    applySessionPriorityAssignments(priorityAssignments)
     bumpThumbnailVersion()
     return true
   }
@@ -459,38 +485,46 @@ class BrowserSessionManager(
   // --- Thumbnails (bounded LRU in memory) ---
 
   fun storeThumbnail(tabId: BrowserTabId, bitmap: Bitmap) {
-    synchronized(lock) {
-      if (!handles.containsKey(tabId)) return
-      thumbnails[tabId] = bitmap
-      while (thumbnails.size > maxThumbnailsInMemory) {
-        val oldestKey = thumbnails.entries.firstOrNull()?.key ?: break
-        thumbnails.remove(oldestKey)
+    if (bitmap.isRecycled) return
+    val stored =
+      synchronized(lock) {
+        if (!handles.containsKey(tabId)) return@synchronized false
+        thumbnails[tabId] = bitmap
+        while (thumbnails.size > maxThumbnailsInMemory) {
+          val oldestKey = thumbnails.entries.firstOrNull()?.key ?: break
+          thumbnails.remove(oldestKey)
+        }
+        true
       }
-    }
-    bumpThumbnailVersion()
+    if (stored) bumpThumbnailVersion()
   }
 
-  fun getThumbnail(tabId: BrowserTabId): Bitmap? = synchronized(lock) { thumbnails[tabId] }
+  fun getThumbnail(tabId: BrowserTabId): Bitmap? =
+    synchronized(lock) { thumbnails[tabId]?.takeUnless { it.isRecycled } }
 
   // --- Persistence snapshots (normal tabs only; private tabs are never exported) ---
 
-  fun exportPersistableTabs(): List<PersistedTabSnapshot> =
-    synchronized(lock) {
-      tabStates.values
-        .filterNot { it.isPrivate }
-        .mapIndexed { index, tab ->
-          PersistedTabSnapshot(
-            tabId = tab.id.value,
-            url = tab.url,
-            title = tab.title,
-            groupId = tab.groupId?.value,
-            sortOrder = index,
-            isDesktopMode = tab.isDesktopMode,
-            isActive = tab.id == activeTabId,
-            sessionState = tab.serializedSessionState,
-          )
-        }
+  fun exportPersistableTabs(): List<PersistedTabSnapshot> {
+    val entries =
+      synchronized(lock) {
+        tabStates.values
+          .filterNot { it.isPrivate }
+          .mapIndexed { index, tab -> Triple(index, tab, handles[tab.id]) }
+      }
+    val currentActiveId = synchronized(lock) { activeTabId }
+    return entries.map { (index, tab, handle) ->
+      PersistedTabSnapshot(
+        tabId = tab.id.value,
+        url = tab.url,
+        title = tab.title,
+        groupId = tab.groupId?.value,
+        sortOrder = index,
+        isDesktopMode = tab.isDesktopMode,
+        isActive = tab.id == currentActiveId,
+        sessionState = handle?.flushSessionState() ?: tab.serializedSessionState,
+      )
     }
+  }
 
   fun exportGroups(): List<TabGroup> = synchronized(lock) { groups.values.toList() }
 
@@ -567,7 +601,9 @@ class BrowserSessionManager(
   private fun handleTabStateChanged(updated: BrowserTabState) {
     synchronized(lock) {
       if (!handles.containsKey(updated.id)) return
-      tabStates[updated.id] = mergeLocalMetaLocked(updated.id, updated)
+      val merged = mergeLocalMetaLocked(updated.id, updated)
+      if (tabStates[updated.id] == merged) return
+      tabStates[updated.id] = merged
       publishLocked()
     }
   }
@@ -608,6 +644,18 @@ class BrowserSessionManager(
 
   private fun bumpThumbnailVersion() {
     _thumbnailsVersion.value += 1L
+  }
+
+  private fun collectSessionPriorityAssignmentsLocked(): List<Pair<TabSessionHandle, Boolean>> =
+    handles.entries.map { (id, handle) ->
+      handle to (appInForeground && id == activeTabId)
+    }
+
+  private fun applySessionPriorityAssignments(assignments: List<Pair<TabSessionHandle, Boolean>>) {
+    assignments.forEach { (handle, isForegroundActive) ->
+      handle.setSessionActive(isForegroundActive)
+      handle.setPriorityHigh(isForegroundActive)
+    }
   }
 
   private fun publishLocked() {

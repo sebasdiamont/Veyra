@@ -487,8 +487,8 @@ fun HomeScreen(
                 Text("Ver todos", style = MaterialTheme.typography.labelMedium)
               }
             }
-            val topBookmarks = bookmarks.take(8)
-            topBookmarks.chunked(4).forEach { rowItems ->
+            val bookmarkRows = remember(bookmarks) { bookmarks.take(8).chunked(4) }
+            bookmarkRows.forEach { rowItems ->
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1163,5 +1163,12 @@ private fun bookmarkAccentColor(domain: String): Color {
   return palette[abs(domain.hashCode()) % palette.size]
 }
 
+private val syncTimestampFormatter =
+  object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+      SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
+  }
+
 private fun formatSyncTimestamp(timestampMillis: Long): String =
-  SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date(timestampMillis))
+  syncTimestampFormatter.get()?.format(Date(timestampMillis))
+    ?: SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date(timestampMillis))

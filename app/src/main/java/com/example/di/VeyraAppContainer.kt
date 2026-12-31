@@ -239,7 +239,7 @@ class VeyraAppContainer(context: Context) {
   }
 
   init {
-    applicationScope.launch {
+    applicationScope.launch(Dispatchers.IO) {
       preferencesStore.preferences.collect { prefs ->
         latestPreferences = prefs
         val engine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
@@ -248,9 +248,10 @@ class VeyraAppContainer(context: Context) {
           TrackingProtectionMode.entries.firstOrNull { it.name == prefs.trackingProtectionMode }
             ?: TrackingProtectionMode.STANDARD
         geckoRuntimeProvider.applyTrackingProtection(mode)
+        geckoRuntimeProvider.applyPreferredColorScheme(prefs.themeModeKey)
       }
     }
-    applicationScope.launch {
+    applicationScope.launch(Dispatchers.IO) {
       sitePermissionsRepository.permissions.collect { records ->
         storedPermissionsCache.clear()
         records.forEach { rec ->
@@ -271,5 +272,6 @@ class VeyraAppContainer(context: Context) {
       androidConnectivityMonitor.stop()
     }
     isForegroundFlow.value = inForeground
+    browserSessionManager.setAppInForeground(inForeground)
   }
 }

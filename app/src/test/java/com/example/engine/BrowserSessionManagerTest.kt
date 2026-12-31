@@ -46,6 +46,10 @@ class BrowserSessionManagerTest {
     var reloadCount = 0
     var stopCount = 0
     var closeCount = 0
+    var lastActiveFlag: Boolean? = null
+    var lastPriorityHighFlag: Boolean? = null
+    var flushCount = 0
+    var stubFlushedState: String? = null
 
     override fun open() {
       openCount++
@@ -82,6 +86,19 @@ class BrowserSessionManagerTest {
 
     override fun markActive(timestampMillis: Long) {
       emitUpdate { it.copy(lastActiveAtMillis = timestampMillis) }
+    }
+
+    override fun setSessionActive(active: Boolean) {
+      lastActiveFlag = active
+    }
+
+    override fun setPriorityHigh(high: Boolean) {
+      lastPriorityHighFlag = high
+    }
+
+    override fun flushSessionState(): String? {
+      flushCount++
+      return stubFlushedState
     }
 
     override fun asGeckoSessionOrNull(): GeckoSession? = null
@@ -260,5 +277,60 @@ class BrowserSessionManagerTest {
     // Even when canGoBack flag is stale, goBack delegates to the active handle.
     harness.manager.goBack(openerTab)
     assertEquals(1, harness.createdHandles[openerTab]?.goBackCount)
+  }
+
+  @Test
+  fun `only foreground active tab receives active and high priority hints`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(initialUrl = "https://example.com")
+    val tab2 = harness.manager.createTab(initialUrl = "https://mozilla.org", select = true)
+    val h1 = harness.createdHandles.getValue(tab1)
+    val h2 = harness.createdHandles.getValue(tab2)
+
+    assertEquals(false, h1.lastActiveFlag)
+    assertEquals(false, h1.lastPriorityHighFlag)
+    assertEquals(true, h2.lastActiveFlag)
+    assertEquals(true, h2.lastPriorityHighFlag)
+
+    // Backgrounding the app suspends all sessions.
+    harness.manager.setAppInForeground(false)
+    assertEquals(false, h1.lastActiveFlag)
+    assertEquals(false, h1.lastPriorityHighFlag)
+    assertEquals(false, h2.lastActiveFlag)
+    assertEquals(false, h2.lastPriorityHighFlag)
+
+    // Returning to foreground resumes only the active tab.
+    harness.manager.setAppInForeground(true)
+    assertEquals(false, h1.lastActiveFlag)
+    assertEquals(true, h2.lastActiveFlag)
+    assertEquals(true, h2.lastPriorityHighFlag)
+
+    // Selecting tab1 swaps priority cleanly.
+    harness.manager.selectTab(tab1)
+    assertEquals(true, h1.lastActiveFlag)
+    assertEquals(true, h1.lastPriorityHighFlag)
+    assertEquals(false, h2.lastActiveFlag)
+    assertEquals(false, h2.lastPriorityHighFlag)
+  }
+
+  @Test
+  fun `exportPersistableTabs flushes lazy session state and closes preserve flushed state`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(initialUrl = "https://example.com")
+    val h1 = harness.createdHandles.getValue(tab1)
+    h1.stubFlushedState = "{\"entries\":[\"https://example.com\"]}"
+
+    val exported = harness.manager.exportPersistableTabs()
+    assertEquals(1, exported.size)
+    assertEquals("{\"entries\":[\"https://example.com\"]}", exported.first().sessionState)
+    assertEquals(1, h1.flushCount)
+
+    // Closing the tab flushes state for recently-closed restore without continuous serialization.
+    harness.manager.closeTab(tab1)
+    assertEquals(2, h1.flushCount)
+    assertEquals(
+      "{\"entries\":[\"https://example.com\"]}",
+      harness.manager.snapshot.value.recentlyClosedTabs.firstOrNull()?.serializedSessionState,
+    )
   }
 }

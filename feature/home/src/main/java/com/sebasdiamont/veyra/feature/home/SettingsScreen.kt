@@ -31,7 +31,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +49,7 @@ import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TranslationLanguageOption
+import kotlinx.coroutines.delay
 
 @Composable
 fun SettingsScreen(
@@ -62,6 +65,27 @@ fun SettingsScreen(
   }
   var homePageDraft by remember(preferences.homePageUrl) {
     mutableStateOf(preferences.homePageUrl)
+  }
+  var fontScaleDraft by remember(preferences.uiFontScale) {
+    mutableFloatStateOf(preferences.uiFontScale)
+  }
+
+  LaunchedEffect(customSearchDraft) {
+    val trimmed = customSearchDraft.trim()
+    if (trimmed == preferences.customSearchTemplate) return@LaunchedEffect
+    if (trimmed.contains(SearchEngineConfig.QUERY_PLACEHOLDER) &&
+      (trimmed.startsWith("https://") || trimmed.startsWith("http://"))
+    ) {
+      delay(400L)
+      onUpdatePreferences { prefs -> prefs.copy(customSearchTemplate = trimmed) }
+    }
+  }
+
+  LaunchedEffect(homePageDraft) {
+    val trimmed = homePageDraft.trim()
+    if (trimmed == preferences.homePageUrl) return@LaunchedEffect
+    delay(400L)
+    onUpdatePreferences { prefs -> prefs.copy(homePageUrl = trimmed) }
   }
 
   VeyraAmbientBackground(modifier = modifier) {
@@ -115,14 +139,7 @@ fun SettingsScreen(
             if (preferences.searchEngineKey == "CUSTOM") {
               OutlinedTextField(
                 value = customSearchDraft,
-                onValueChange = {
-                  customSearchDraft = it
-                  if (it.contains(SearchEngineConfig.QUERY_PLACEHOLDER) &&
-                    (it.startsWith("https://") || it.startsWith("http://"))
-                  ) {
-                    onUpdatePreferences { prefs -> prefs.copy(customSearchTemplate = it.trim()) }
-                  }
-                },
+                onValueChange = { customSearchDraft = it },
                 label = { Text("Plantilla URL (usa {query})") },
                 placeholder = { Text("https://ejemplo.com/search?q={query}") },
                 singleLine = true,
@@ -135,10 +152,7 @@ fun SettingsScreen(
           SettingsSectionCard("Inicio y navegación") {
             OutlinedTextField(
               value = homePageDraft,
-              onValueChange = {
-                homePageDraft = it
-                onUpdatePreferences { prefs -> prefs.copy(homePageUrl = it.trim()) }
-              },
+              onValueChange = { homePageDraft = it },
               label = { Text("Página de inicio (opcional)") },
               placeholder = { Text("https://...") },
               singleLine = true,
@@ -254,12 +268,18 @@ fun SettingsScreen(
 
             Column {
               Text(
-                text = "Tamaño del texto de la interfaz: ${(preferences.uiFontScale * 100).toInt()}%",
+                text = "Tamaño del texto de la interfaz: ${(fontScaleDraft * 100).toInt()}%",
                 style = MaterialTheme.typography.bodyMedium,
               )
               Slider(
-                value = preferences.uiFontScale,
-                onValueChange = { scale -> onUpdatePreferences { it.copy(uiFontScale = scale) } },
+                value = fontScaleDraft,
+                onValueChange = { fontScaleDraft = it },
+                onValueChangeFinished = {
+                  val committed = fontScaleDraft
+                  if (committed != preferences.uiFontScale) {
+                    onUpdatePreferences { it.copy(uiFontScale = committed) }
+                  }
+                },
                 valueRange = 0.85f..1.25f,
                 steps = 7,
               )

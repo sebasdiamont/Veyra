@@ -358,6 +358,7 @@ class BrowserViewModel(
     isPrivate: Boolean = false,
     select: Boolean = true,
     groupId: TabGroupId? = null,
+    openerTabId: BrowserTabId? = null,
   ) {
     inputErrorMessageFlow.value = null
     viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -370,6 +371,7 @@ class BrowserViewModel(
         openImmediately = false,
         isPrivate = isPrivate,
         groupId = groupId,
+        openerTabId = openerTabId,
       )
       if (!select) {
         noticeMessageFlow.value =
@@ -377,6 +379,15 @@ class BrowserViewModel(
       }
       persistSessionSnapshotAsync()
     }
+  }
+
+  fun openUrlInNewTab(url: String, isPrivate: Boolean) {
+    openNewTab(
+      initialUrl = url,
+      isPrivate = isPrivate,
+      select = true,
+      openerTabId = sessionManager.activeTab?.id,
+    )
   }
 
   fun selectTab(tabId: BrowserTabId) {
@@ -987,8 +998,8 @@ class BrowserViewModel(
     val results = mutableListOf<OmniboxSuggestion>()
     val seenUrls = mutableSetOf<String>()
 
-    val parser =
-      UrlInputParser(SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate))
+    val searchEngine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
+    val parser = UrlInputParser(searchEngine)
     when (val parsed = parser.parse(trimmed)) {
       is UrlParseResult.LoadUrl -> {
         results.add(
@@ -1008,7 +1019,7 @@ class BrowserViewModel(
             OmniboxSuggestion(
               id = "search_${parsed.query}",
               title = parsed.query,
-              subtitle = "Buscar en ${SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate).name}",
+              subtitle = "Buscar en ${searchEngine.name}",
               targetInput = parsed.query,
               kind = OmniboxSuggestionKind.SEARCH,
             )
@@ -1070,6 +1081,8 @@ class BrowserViewModel(
     val ownerUid = authSessionProvider.sessionState.value.activeOwnerUid
     val now = clockMillis()
 
+    val pendingVisits = mutableListOf<Pair<String, String>>()
+
     snapshot.tabs.forEach { tab ->
       if (tab.isPrivate) return@forEach
 
@@ -1090,8 +1103,13 @@ class BrowserViewModel(
       if (isImmediateDuplicate) return@forEach
 
       lastRecordedVisitByTab[tab.id] = RecordedVisitMemo(url = url, recordedAtMillis = now)
-      val title = tab.displayTitle.ifBlank { url }
-      withContext(ioDispatcher) {
+      pendingVisits.add(tab.displayTitle.ifBlank { url } to url)
+    }
+
+    if (pendingVisits.isEmpty()) return
+
+    withContext(ioDispatcher) {
+      pendingVisits.forEach { (title, url) ->
         try {
           localBrowserRepository.recordVisitForOwner(
             ownerUid = ownerUid,

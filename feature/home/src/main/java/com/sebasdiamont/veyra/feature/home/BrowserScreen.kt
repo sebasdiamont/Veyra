@@ -43,8 +43,8 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
@@ -133,6 +133,7 @@ fun BrowserScreen(
   onReloadOrStop: () -> Unit,
   onRetryCurrentTab: () -> Unit,
   onNewTab: (isPrivate: Boolean, groupId: TabGroupId?) -> Unit = { _, _ -> },
+  onOpenUrlInNewTab: (String, Boolean) -> Unit = { uri, priv -> onNewTab(priv, null).also { onSubmitInput(uri) } },
   onOpenBackgroundTab: (String) -> Unit = {},
   onSelectTab: (BrowserTabId) -> Unit,
   onCloseTab: (BrowserTabId) -> Unit,
@@ -388,7 +389,7 @@ fun BrowserScreen(
                   )
                   DropdownMenuItem(
                     text = { Text("Guardar en lista de lectura") },
-                    leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
                     onClick = {
                       showOverflowMenu = false
                       onSaveCurrentPageToReadingList()
@@ -396,7 +397,7 @@ fun BrowserScreen(
                   )
                   DropdownMenuItem(
                     text = { Text("Modo lector") },
-                    leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
                     onClick = {
                       showOverflowMenu = false
                       onToggleReaderMode()
@@ -814,7 +815,7 @@ fun BrowserScreen(
   uiState.contextMenuState?.let { ctx ->
     PageContextMenuSheet(
       target = ctx.target,
-      onOpenInNewTab = { uri -> onNewTab(isPrivate, null).also { onSubmitInput(uri) } },
+      onOpenInNewTab = { uri -> onOpenUrlInNewTab(uri, isPrivate) },
       onOpenInBackgroundTab = onOpenBackgroundTab,
       onOpenExternalApp = onOpenExternalApp,
       onCopyText = onCopyText,
@@ -861,13 +862,13 @@ private fun captureScaledThumbnail(
   scope: CoroutineScope,
   onStoreThumbnail: (BrowserTabId, Bitmap) -> Unit,
 ) {
-  if (view == null) return
+  if (view == null || view.width <= 0 || view.height <= 0) return
   runCatching {
     view.capturePixels().accept(
       { bitmap ->
         if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
           scope.launch(Dispatchers.Default) {
-            val maxW = 420
+            val maxW = 360
             val scaled =
               if (bitmap.width > maxW) {
                 val ratio = maxW.toFloat() / bitmap.width.toFloat()
@@ -878,8 +879,16 @@ private fun captureScaledThumbnail(
               } else {
                 bitmap
               }
+            val compact =
+              if (scaled.config != Bitmap.Config.RGB_565) {
+                scaled.copy(Bitmap.Config.RGB_565, false)?.also {
+                  if (it !== scaled) scaled.recycle()
+                } ?: scaled
+              } else {
+                scaled
+              }
             withContext(Dispatchers.Main.immediate) {
-              if (!scaled.isRecycled) onStoreThumbnail(tabId, scaled)
+              if (!compact.isRecycled) onStoreThumbnail(tabId, compact)
             }
           }
         }
@@ -921,8 +930,10 @@ private fun GeckoViewSurface(
       }
     },
     update = { view ->
-      viewRef = view
-      onViewChanged(view)
+      if (viewRef !== view) {
+        viewRef = view
+        onViewChanged(view)
+      }
       view.setBackgroundColor(surfaceBackgroundColor)
       if (view.session !== session) {
         view.coverUntilFirstPaint(surfaceBackgroundColor)
