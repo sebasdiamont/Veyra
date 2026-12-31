@@ -200,6 +200,59 @@ class UrlInputParser(
       return scheme in EXTERNAL_APP_SCHEMES
     }
 
+    /** Identifies safe internal iframe URIs such as `about:blank` and `about:srcdoc`. */
+    fun isSubframeSafeInternalUri(uri: String?): Boolean {
+      if (uri.isNullOrBlank()) return false
+      val trimmed = uri.trim()
+      if (CONTROL_CHAR_REGEX.containsMatchIn(trimmed)) return false
+      return trimmed.equals(ABOUT_BLANK, ignoreCase = true) ||
+        trimmed.equals(ABOUT_SRCDOC, ignoreCase = true)
+    }
+
+    /**
+     * Extracts a safe `http`/`https` `S.browser_fallback_url` from an `intent:` URI, returning
+     * `null` for missing or unsafe fallback values.
+     */
+    fun extractIntentFallbackUrl(uri: String?): String? {
+      if (uri.isNullOrBlank() || !uri.trim().startsWith("intent:", ignoreCase = true)) return null
+      val fallbackToken =
+        uri.split(';')
+          .firstOrNull { it.startsWith("S.browser_fallback_url=", ignoreCase = true) }
+          ?.substringAfter('=')
+          ?.trim()
+          ?: return null
+      val decoded =
+        runCatching {
+          java.net.URLDecoder.decode(fallbackToken, java.nio.charset.StandardCharsets.UTF_8.name())
+        }.getOrNull() ?: return null
+      val lower = decoded.lowercase(Locale.ROOT)
+      return if (
+        (lower.startsWith("https://") || lower.startsWith("http://")) &&
+          !CONTROL_CHAR_REGEX.containsMatchIn(decoded)
+      ) {
+        decoded
+      } else {
+        null
+      }
+    }
+
+    /** Returns true for well-known first-party identity endpoints used by sign-in popups. */
+    fun isTrustedAuthHost(url: String?): Boolean {
+      val host = extractDomain(url)
+      if (host.isBlank()) return false
+      return TRUSTED_AUTH_HOSTS.any { authHost ->
+        host == authHost || host.endsWith(".$authHost")
+      }
+    }
+
+    /** Returns true when both URLs share the same normalized host or subdomain relationship. */
+    fun isSameSiteOrSubdomain(urlA: String?, urlB: String?): Boolean {
+      val hostA = extractDomain(urlA)
+      val hostB = extractDomain(urlB)
+      if (hostA.isBlank() || hostB.isBlank()) return false
+      return hostA == hostB || hostA.endsWith(".$hostB") || hostB.endsWith(".$hostA")
+    }
+
     /** Extracts a clean display domain (without `www.`) from an HTTP(S) URL. */
     fun extractDomain(url: String?): String {
       if (url.isNullOrBlank() || url.equals(ABOUT_BLANK, ignoreCase = true)) return ""
@@ -207,5 +260,16 @@ class UrlInputParser(
         URI(url.trim()).host?.removePrefix("www.")?.lowercase(Locale.ROOT).orEmpty()
       }.getOrDefault("")
     }
+
+    const val ABOUT_SRCDOC: String = "about:srcdoc"
+    private val TRUSTED_AUTH_HOSTS =
+      setOf(
+        "accounts.google.com",
+        "oauth.googleusercontent.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "github.com",
+      )
   }
 }

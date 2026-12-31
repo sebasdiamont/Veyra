@@ -1,5 +1,7 @@
 package com.sebasdiamont.veyra.core.engine
 
+import android.os.Handler
+import android.os.Looper
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,6 +14,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate
 import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
+import org.mozilla.geckoview.GeckoSession.HistoryDelegate
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
@@ -98,6 +101,63 @@ class GeckoTabSessionController(
   private var lastEmittedBlockedCount: Int = 0
   private var lastBlockedEmitMillis: Long = 0L
   private var lastEmittedProgress: Int = -1
+  private var hibernated: Boolean = false
+  private var hasScheduledTimers: Boolean = false
+  private val mainHandler: Handler by lazy(LazyThreadSafetyMode.NONE) {
+    Handler(Looper.getMainLooper())
+  }
+  private val progressCompleteSettleRunnable = Runnable {
+    hasScheduledTimers = false
+    if (closed) return@Runnable
+    if (_state.value.isLoading) {
+      updateState { it.copy(isLoading = false, progress = 100, blockedTrackersCount = blockedTrackerCount) }
+    }
+  }
+  private val loadingWatchdogRunnable = Runnable {
+    hasScheduledTimers = false
+    if (closed) return@Runnable
+    if (_state.value.isLoading) {
+      updateState { it.copy(isLoading = false, blockedTrackersCount = blockedTrackerCount) }
+    }
+  }
+
+  private fun cancelLoadingTimers() {
+    if (!hasScheduledTimers) return
+    hasScheduledTimers = false
+    mainHandler.removeCallbacks(progressCompleteSettleRunnable)
+    mainHandler.removeCallbacks(loadingWatchdogRunnable)
+  }
+
+  private fun scheduleLoadingWatchdog() {
+    cancelLoadingTimers()
+    hasScheduledTimers = true
+    mainHandler.postDelayed(loadingWatchdogRunnable, LOADING_WATCHDOG_TIMEOUT_MS)
+  }
+
+  private fun scheduleProgressCompleteSettle() {
+    mainHandler.removeCallbacks(progressCompleteSettleRunnable)
+    hasScheduledTimers = true
+    mainHandler.postDelayed(progressCompleteSettleRunnable, PROGRESS_COMPLETE_SETTLE_DELAY_MS)
+  }
+
+  private val historyDelegate =
+    object : HistoryDelegate {
+      override fun onHistoryStateChange(
+        session: GeckoSession,
+        historyList: HistoryDelegate.HistoryList,
+      ) {
+        if (closed) return
+        val canBack = historyList.currentIndex > 0
+        val canForward = historyList.currentIndex < historyList.size - 1
+        updateState { current ->
+          current.copy(
+            canGoBack = canBack,
+            canGoForward = canForward,
+            isSessionOpen = session.isOpen || current.isSessionOpen,
+          )
+        }
+      }
+    }
 
   private val navigationDelegate =
     object : NavigationDelegate {
@@ -109,6 +169,8 @@ class GeckoTabSessionController(
       ) {
         if (closed) return
         val nextUrl = url?.trim().orEmpty()
+        val isBlankTarget = nextUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)
+        if (isBlankTarget) cancelLoadingTimers()
         updateState { current ->
           val changed = nextUrl.isNotEmpty() && nextUrl != current.url
           if (changed) {
@@ -121,7 +183,7 @@ class GeckoTabSessionController(
             current.error != null &&
               nextUrl.isNotEmpty() &&
               nextUrl != current.error.uri &&
-              nextUrl != UrlInputParser.ABOUT_BLANK
+              !isBlankTarget
           val nextIsTranslate = isGoogleTranslateProxyUrl(nextUrl)
           val parsedTargetLang = parseGoogleTranslateTargetLang(nextUrl)
           val preservedOrigin =
@@ -143,8 +205,9 @@ class GeckoTabSessionController(
             }
           current.copy(
             url = nextUrl.ifEmpty { current.url },
-            isLoading = false,
-            progress = 100,
+            isSessionOpen = session.isOpen || current.isSessionOpen,
+            isLoading = if (isBlankTarget) false else current.isLoading,
+            progress = if (isBlankTarget) 100 else current.progress,
             error = if (shouldClearError) null else current.error,
             blockedTrackersCount = if (changed) 0 else current.blockedTrackersCount,
             isReaderModeActive = if (changed) false else current.isReaderModeActive,
@@ -156,12 +219,22 @@ class GeckoTabSessionController(
 
       override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
         if (closed) return
-        updateState { it.copy(canGoBack = canGoBack) }
+        updateState {
+          it.copy(
+            canGoBack = canGoBack,
+            isSessionOpen = session.isOpen || it.isSessionOpen,
+          )
+        }
       }
 
       override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
         if (closed) return
-        updateState { it.copy(canGoForward = canGoForward) }
+        updateState {
+          it.copy(
+            canGoForward = canGoForward,
+            isSessionOpen = session.isOpen || it.isSessionOpen,
+          )
+        }
       }
 
       override fun onLoadRequest(
@@ -169,26 +242,37 @@ class GeckoTabSessionController(
         request: LoadRequest,
       ): GeckoResult<AllowOrDeny> {
         if (closed) return GeckoResult.deny()
+        val requestUri = request.uri
         return when {
-          UrlInputParser.isAllowedNavigationUri(request.uri) -> GeckoResult.allow()
-          UrlInputParser.isExternalAppScheme(request.uri) -> {
-            sessionCallbacks.onExternalAppUriRequested(request.uri)
+          UrlInputParser.isAllowedNavigationUri(requestUri) ||
+            UrlInputParser.isSubframeSafeInternalUri(requestUri) -> GeckoResult.allow()
+          UrlInputParser.isExternalAppScheme(requestUri) -> {
+            sessionCallbacks.onExternalAppUriRequested(requestUri)
             GeckoResult.deny()
           }
-          else -> {
+          requestUri.startsWith("intent:", ignoreCase = true) -> {
+            val fallbackUrl = UrlInputParser.extractIntentFallbackUrl(requestUri)
+            if (fallbackUrl != null && session.isOpen) {
+              session.loadUri(fallbackUrl)
+            }
+            GeckoResult.deny()
+          }
+          request.isDirectNavigation -> {
+            cancelLoadingTimers()
             updateState {
               it.copy(
                 isLoading = false,
                 error =
                   BrowserLoadError(
                     category = BrowserErrorCategory.URI,
-                    uri = request.uri,
+                    uri = requestUri,
                     message = "Navegación bloqueada: esquema no admitido por seguridad.",
                   ),
               )
             }
             GeckoResult.deny()
           }
+          else -> GeckoResult.deny()
         }
       }
 
@@ -196,8 +280,12 @@ class GeckoTabSessionController(
         session: GeckoSession,
         uri: String,
       ): GeckoResult<GeckoSession>? {
-        if (closed || !UrlInputParser.isAllowedNavigationUri(uri)) return null
-        val created = onNewTabRequested?.invoke(uri, isPrivate) ?: return null
+        if (closed) return null
+        val trimmed = uri.trim()
+        val allowed =
+          trimmed.isEmpty() || UrlInputParser.isAllowedNavigationUri(trimmed)
+        if (!allowed) return null
+        val created = onNewTabRequested?.invoke(trimmed, isPrivate) ?: return null
         return GeckoResult.fromValue(created)
       }
 
@@ -207,6 +295,7 @@ class GeckoTabSessionController(
         error: WebRequestError,
       ): GeckoResult<String>? {
         if (closed) return null
+        cancelLoadingTimers()
         val mapped = error.toBrowserLoadError(uri)
         updateState {
           it.copy(isLoading = false, error = mapped)
@@ -219,12 +308,20 @@ class GeckoTabSessionController(
     object : ProgressDelegate {
       override fun onPageStart(session: GeckoSession, url: String) {
         if (closed) return
+        val nextUrl = url.trim()
+        if (nextUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) {
+          cancelLoadingTimers()
+          return
+        }
         navigationIdCounter += 1L
+        lastEmittedProgress = 5
+        scheduleLoadingWatchdog()
         updateState { current ->
           current.copy(
-            url = url.trim().ifEmpty { current.url },
+            url = nextUrl.ifEmpty { current.url },
+            isSessionOpen = session.isOpen || current.isSessionOpen,
             isLoading = true,
-            progress = current.progress.coerceAtLeast(5).coerceAtMost(95),
+            progress = 5,
             error = null,
             navigationId = navigationIdCounter,
           )
@@ -238,14 +335,24 @@ class GeckoTabSessionController(
         val isBoundary = clamped == 0 || clamped == 100
         if (!isBoundary && kotlin.math.abs(clamped - lastEmittedProgress) < 4) return
         lastEmittedProgress = clamped
-        updateState { it.copy(progress = clamped) }
+        if (clamped >= 100 && _state.value.isLoading) {
+          scheduleProgressCompleteSettle()
+        }
+        updateState {
+          it.copy(
+            progress = clamped,
+            isSessionOpen = session.isOpen || it.isSessionOpen,
+          )
+        }
       }
 
       override fun onPageStop(session: GeckoSession, success: Boolean) {
         if (closed) return
+        cancelLoadingTimers()
         if (success) lastEmittedProgress = 100
         updateState { current ->
           current.copy(
+            isSessionOpen = session.isOpen || current.isSessionOpen,
             isLoading = false,
             progress = if (success) 100 else current.progress,
             blockedTrackersCount = blockedTrackerCount,
@@ -370,17 +477,41 @@ class GeckoTabSessionController(
         session: GeckoSession,
         prompt: PromptDelegate.PopupPrompt,
       ): GeckoResult<PromptResponse> {
-        val origin = UrlInputParser.extractDomain(prompt.targetUri ?: _state.value.url)
-        val decision = sessionCallbacks.resolveStoredPermission(origin, BrowserPermissionKind.POPUPS)
-        val allow =
-          when (decision) {
-            PermissionDecision.ALLOW -> true
-            PermissionDecision.BLOCK -> false
-            PermissionDecision.ASK -> !sessionCallbacks.isPopupBlockingEnabled()
-          }
-        return GeckoResult.fromValue(
-          prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+        val targetUri = prompt.targetUri
+        val currentUrl = _state.value.url
+        val origin =
+          UrlInputParser.extractDomain(targetUri ?: currentUrl)
+            .ifBlank { UrlInputParser.extractDomain(currentUrl) }
+            .ifBlank { "sitio actual" }
+
+        if (sessionCallbacks.hasExplicitPermissionOverride(origin, BrowserPermissionKind.POPUPS)) {
+          val stored = sessionCallbacks.resolveStoredPermission(origin, BrowserPermissionKind.POPUPS)
+          return GeckoResult.fromValue(
+            prompt.confirm(
+              if (stored == PermissionDecision.ALLOW) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+            )
+          )
+        }
+
+        if (
+          !sessionCallbacks.isPopupBlockingEnabled() ||
+            UrlInputParser.isTrustedAuthHost(targetUri) ||
+            UrlInputParser.isTrustedAuthHost(currentUrl) && UrlInputParser.isSameSiteOrSubdomain(targetUri, currentUrl)
+        ) {
+          return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
+        }
+
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onPermissionPromptRequested(
+          PendingPermissionPrompt(
+            origin = origin,
+            kind = BrowserPermissionKind.POPUPS,
+            onDecision = { allow, _ ->
+              result.complete(prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
+            },
+          )
         )
+        return result
       }
     }
 
@@ -509,6 +640,8 @@ class GeckoTabSessionController(
       return
     }
     try {
+      val wasHibernated = hibernated
+      hibernated = false
       val runtime = runtimeProvider.getOrCreateRuntime()
       currentSession.open(runtime)
       currentSession.setActive(pendingActive)
@@ -518,11 +651,26 @@ class GeckoTabSessionController(
       currentSession.setPriorityHint(
         if (pendingPriorityHigh) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
       )
-      pendingSerializedState?.let { serialized ->
-        pendingSerializedState = null
-        SessionState.fromString(serialized)?.let { currentSession.restoreState(it) }
-      }
+      val stateToRestore = pendingSerializedState
+      pendingSerializedState = null
+      val restored =
+        if (stateToRestore != null) {
+          SessionState.fromString(stateToRestore)?.let {
+            currentSession.restoreState(it)
+            true
+          } ?: false
+        } else {
+          false
+        }
       updateState { it.copy(isSessionOpen = true, error = null) }
+      if (!restored && wasHibernated) {
+        val urlToReload = _state.value.url.trim()
+        if (UrlInputParser.isAllowedNavigationUri(urlToReload) &&
+          !urlToReload.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)
+        ) {
+          loadUri(urlToReload)
+        }
+      }
     } catch (t: Throwable) {
       updateState {
         it.copy(
@@ -567,6 +715,8 @@ class GeckoTabSessionController(
     val activeSession = session ?: return
     if (!activeSession.isOpen) return
 
+    lastEmittedProgress = 5
+    scheduleLoadingWatchdog()
     updateState {
       it.copy(url = trimmed, isLoading = true, progress = 5, error = null, isReaderModeActive = false)
     }
@@ -597,6 +747,8 @@ class GeckoTabSessionController(
       if (lastUrl.isNotBlank()) loadUri(lastUrl)
       return
     }
+    lastEmittedProgress = 5
+    scheduleLoadingWatchdog()
     updateState { it.copy(error = null, isLoading = true, progress = 5) }
     activeSession.reload()
   }
@@ -608,12 +760,15 @@ class GeckoTabSessionController(
       reload()
       return
     }
+    lastEmittedProgress = 5
+    scheduleLoadingWatchdog()
     updateState { it.copy(error = null, isLoading = true, progress = 5) }
     activeSession.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
   }
 
   override fun stop() {
     if (closed) return
+    cancelLoadingTimers()
     val activeSession = session ?: return
     if (activeSession.isOpen) {
       activeSession.stop()
@@ -768,13 +923,27 @@ class GeckoTabSessionController(
   }
 
   override fun restoreSessionState(serialized: String) {
-    if (closed || isPrivate || serialized.isBlank()) return
+    restoreSessionStateWithResult(serialized)
+  }
+
+  override fun restoreSessionStateWithResult(serialized: String): Boolean {
+    if (closed || isPrivate || serialized.isBlank()) return false
+    val parsed = runCatching { SessionState.fromString(serialized) }.getOrNull() ?: return false
     val activeSession = session
     if (activeSession != null && activeSession.isOpen) {
-      SessionState.fromString(serialized)?.let { activeSession.restoreState(it) }
+      activeSession.restoreState(parsed)
     } else {
       pendingSerializedState = serialized
+      latestSessionState = parsed
     }
+    return true
+  }
+
+  override fun prepareNewWindowSession(): GeckoSession? {
+    if (closed) return null
+    val existing = session
+    if (existing != null && !existing.isOpen) return existing
+    return createGeckoSession().also { session = it }
   }
 
   override fun setReaderModeActive(active: Boolean) {
@@ -817,9 +986,21 @@ class GeckoTabSessionController(
     return serialized
   }
 
+  override fun hibernate() {
+    if (closed || isPrivate) return
+    val activeSession = session ?: return
+    if (!activeSession.isOpen) return
+    flushSessionState()?.let { pendingSerializedState = it }
+    cancelLoadingTimers()
+    hibernated = true
+    disposeCurrentSession()
+    updateState { it.copy(isSessionOpen = false, isLoading = false) }
+  }
+
   override fun close() {
     if (closed) return
     closed = true
+    cancelLoadingTimers()
     latestSessionState = null
     pendingSerializedState = null
     disposeCurrentSession()
@@ -837,6 +1018,7 @@ class GeckoTabSessionController(
 
   private fun createGeckoSession(): GeckoSession =
     GeckoSession(sessionSettings).apply {
+      setHistoryDelegate(historyDelegate)
       setNavigationDelegate(navigationDelegate)
       setProgressDelegate(progressDelegate)
       setContentDelegate(contentDelegate)
@@ -849,6 +1031,7 @@ class GeckoTabSessionController(
 
   private fun handleSessionTerminated(message: String) {
     if (closed) return
+    cancelLoadingTimers()
     disposeCurrentSession()
     updateState { current ->
       current.copy(
@@ -867,9 +1050,11 @@ class GeckoTabSessionController(
   }
 
   private fun disposeCurrentSession() {
+    cancelLoadingTimers()
     val activeSession = session ?: return
     session = null
     sessionTranslation = null
+    activeSession.historyDelegate = null
     activeSession.navigationDelegate = null
     activeSession.progressDelegate = null
     activeSession.contentDelegate = null
@@ -889,6 +1074,11 @@ class GeckoTabSessionController(
       transform(current).also { updated = it }
     }
     updated?.let(onStateChanged)
+  }
+
+  companion object {
+    private const val PROGRESS_COMPLETE_SETTLE_DELAY_MS = 1_200L
+    private const val LOADING_WATCHDOG_TIMEOUT_MS = 14_000L
   }
 }
 

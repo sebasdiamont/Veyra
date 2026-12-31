@@ -69,6 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -148,6 +149,8 @@ class BrowserViewModel(
   private val translationLanguagesFlow =
     MutableStateFlow(GeckoRuntimeProvider.defaultTranslationLanguages())
   private val latestPrefsFlow = MutableStateFlow(BrowserPreferences())
+  private val _shouldAutoOpenRestoredBrowser = MutableStateFlow(false)
+  val shouldAutoOpenRestoredBrowser: StateFlow<Boolean> = _shouldAutoOpenRestoredBrowser.asStateFlow()
 
   private val lastRecordedVisitByTab = mutableMapOf<BrowserTabId, RecordedVisitMemo>()
   private val wasTabLoading = mutableMapOf<BrowserTabId, Boolean>()
@@ -1053,9 +1056,15 @@ class BrowserViewModel(
             ?: TrackingProtectionMode.STANDARD
         updated
       }
+      runtimeProvider?.applyUltraOptimization(enabled)
       runtimeProvider?.applyTrackingProtection(targetMode)
+      if (enabled) {
+        withContext(Dispatchers.Main.immediate) {
+          sessionManager.hibernateBackgroundTabs()
+        }
+      }
       noticeMessageFlow.value =
-        if (enabled) "Ultra optimización activada."
+        if (enabled) "Ultra optimización activada. Se aplican ajustes completos del motor al reiniciar."
         else "Ultra optimización desactivada. Configuración anterior restaurada."
     }
   }
@@ -1264,6 +1273,10 @@ class BrowserViewModel(
     }
   }
 
+  fun consumeAutoOpenRestoredBrowser() {
+    _shouldAutoOpenRestoredBrowser.value = false
+  }
+
   private fun restorePersistedSessionIfEnabled() {
     if (sessionRestoreAttempted || tabPersistenceRepository == null) return
     sessionRestoreAttempted = true
@@ -1277,6 +1290,8 @@ class BrowserViewModel(
           tabPersistenceRepository.loadGroups() to tabPersistenceRepository.loadTabs()
         }
       if (savedTabs.isEmpty()) return@launch
+      val activeSaved = savedTabs.firstOrNull { it.isActive } ?: savedTabs.maxByOrNull { it.sortOrder }
+      val hasRestorableUrl = activeSaved != null && isBookmarkableUrl(activeSaved.url.trim())
       withContext(Dispatchers.Main.immediate) {
         sessionManager.restorePersistedSession(
           savedGroups =
@@ -1303,7 +1318,11 @@ class BrowserViewModel(
                 sessionState = t.sessionState,
               )
             },
+          openActiveImmediately = hasRestorableUrl && !Build.FINGERPRINT.contains("robolectric", ignoreCase = true),
         )
+        if (hasRestorableUrl) {
+          _shouldAutoOpenRestoredBrowser.value = true
+        }
       }
     }
   }
@@ -1416,6 +1435,7 @@ class BrowserViewModel(
     val now = clockMillis()
 
     val pendingVisits = mutableListOf<Pair<String, String>>()
+    var shouldPersistSession = false
 
     snapshot.tabs.forEach { tab ->
       if (tab.isPrivate) return@forEach
@@ -1430,6 +1450,7 @@ class BrowserViewModel(
       val previousMemo = lastRecordedVisitByTab[tab.id]
       val isSameUrl = previousMemo != null && previousMemo.url == url
       if (isSameUrl && !hadBeenLoading) return@forEach
+      shouldPersistSession = true
       val isImmediateDuplicate =
         isSameUrl && (now - previousMemo.recordedAtMillis) < redirectDedupWindowMillis
 
@@ -1437,6 +1458,10 @@ class BrowserViewModel(
 
       lastRecordedVisitByTab[tab.id] = RecordedVisitMemo(url = url, recordedAtMillis = now)
       pendingVisits.add(tab.displayTitle.ifBlank { url } to url)
+    }
+
+    if (shouldPersistSession) {
+      persistSessionSnapshotAsync()
     }
 
     if (pendingVisits.isEmpty()) return

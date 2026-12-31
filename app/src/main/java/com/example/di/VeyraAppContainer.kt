@@ -140,6 +140,14 @@ class VeyraAppContainer(context: Context) {
         }
       }
 
+      override fun hasExplicitPermissionOverride(
+        origin: String,
+        kind: BrowserPermissionKind,
+      ): Boolean {
+        val cacheKey = "${origin.trim().lowercase()}|${kind.key}"
+        return storedPermissionsCache.containsKey(cacheKey)
+      }
+
       override fun isPopupBlockingEnabled(): Boolean = latestPreferences.blockPopups
 
       override fun isTrackingProtectionEnabled(): Boolean =
@@ -218,7 +226,12 @@ class VeyraAppContainer(context: Context) {
   }
 
   val googleWebClientId: String
-    get() = runCatching { appContext.getString(com.example.R.string.default_web_client_id) }.getOrDefault("")
+    get() =
+      runCatching {
+        val resId =
+          appContext.resources.getIdentifier("default_web_client_id", "string", appContext.packageName)
+        if (resId != 0) appContext.getString(resId) else ""
+      }.getOrDefault("")
 
   val syncLocalStorage: SyncLocalStorage by lazy {
     RoomSyncLocalStorage(database = database)
@@ -256,10 +269,16 @@ class VeyraAppContainer(context: Context) {
 
   init {
     applicationScope.launch(Dispatchers.IO) {
+      var lastUltraEnabled: Boolean? = null
       preferencesStore.preferences.collect { prefs ->
         latestPreferences = prefs
         val engine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
         browserSessionManager.updateSearchEngine(engine)
+        geckoRuntimeProvider.applyUltraOptimization(prefs.ultraOptimizationEnabled)
+        if (prefs.ultraOptimizationEnabled && lastUltraEnabled == false) {
+          browserSessionManager.hibernateBackgroundTabs()
+        }
+        lastUltraEnabled = prefs.ultraOptimizationEnabled
         val mode =
           TrackingProtectionMode.entries.firstOrNull { it.name == prefs.trackingProtectionMode }
             ?: TrackingProtectionMode.STANDARD

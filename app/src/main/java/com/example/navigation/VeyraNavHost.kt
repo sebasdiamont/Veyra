@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -174,12 +176,23 @@ fun VeyraNavHost(
   onReopenClaimPrompt: () -> Unit = {},
   onDismissAuthError: () -> Unit = {},
   onDismissAuthNotice: () -> Unit = {},
+  shouldAutoOpenRestoredBrowser: Boolean = false,
+  onAutoOpenRestoredBrowserConsumed: () -> Unit = {},
   contentPadding: PaddingValues = PaddingValues(0.dp),
   modifier: Modifier = Modifier,
   navController: NavHostController = rememberNavController(),
 ) {
   val navigateToBrowser = {
     navController.navigate(BrowserRoute) { launchSingleTop = true }
+  }
+  LaunchedEffect(shouldAutoOpenRestoredBrowser) {
+    if (shouldAutoOpenRestoredBrowser) {
+      onAutoOpenRestoredBrowserConsumed()
+      val isAtHome = navController.currentDestination?.hasRoute<HomeRoute>() != false
+      if (isAtHome) {
+        navigateToBrowser()
+      }
+    }
   }
   val useMotion = animationsEnabled && !browserUiState.preferences.ultraOptimizationEnabled
 

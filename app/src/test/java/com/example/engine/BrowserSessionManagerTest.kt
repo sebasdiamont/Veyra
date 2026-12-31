@@ -3,6 +3,7 @@ package com.example.engine
 import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
+import com.sebasdiamont.veyra.core.engine.PersistedTabSnapshot
 import com.sebasdiamont.veyra.core.engine.TabSessionFactory
 import com.sebasdiamont.veyra.core.engine.TabSessionHandle
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
@@ -49,7 +50,11 @@ class BrowserSessionManagerTest {
     var lastActiveFlag: Boolean? = null
     var lastPriorityHighFlag: Boolean? = null
     var flushCount = 0
+    var hibernateCount = 0
     var stubFlushedState: String? = null
+    var acceptRestoredSessionState: Boolean = false
+    val restoredStates = mutableListOf<String>()
+    var newWindowCallbackRef: ((String) -> GeckoSession?)? = null
 
     override fun open() {
       openCount++
@@ -99,6 +104,16 @@ class BrowserSessionManagerTest {
     override fun flushSessionState(): String? {
       flushCount++
       return stubFlushedState
+    }
+
+    override fun restoreSessionStateWithResult(serialized: String): Boolean {
+      restoredStates.add(serialized)
+      return acceptRestoredSessionState
+    }
+
+    override fun hibernate() {
+      hibernateCount++
+      emitUpdate { it.copy(isSessionOpen = false, isLoading = false) }
     }
 
     override fun asGeckoSessionOrNull(): GeckoSession? = null
@@ -332,5 +347,101 @@ class BrowserSessionManagerTest {
       "{\"entries\":[\"https://example.com\"]}",
       harness.manager.snapshot.value.recentlyClosedTabs.firstOrNull()?.serializedSessionState,
     )
+  }
+
+  @Test
+  fun `restorePersistedSession preserves valid session state without calling loadUri and opens only active tab`() {
+    var acceptState = true
+    var nextId = 1
+    val handles = LinkedHashMap<BrowserTabId, FakeTabSessionHandle>()
+    val manager =
+      BrowserSessionManager(
+        sessionFactory =
+          TabSessionFactory { tabId, initialUrl, createdAtMillis, onStateChanged, _, onCloseRequested ->
+            FakeTabSessionHandle(
+                id = tabId,
+                initialUrl = initialUrl,
+                createdAtMillis = createdAtMillis,
+                onStateChanged = onStateChanged,
+                onCloseRequested = onCloseRequested,
+              )
+              .also {
+                it.acceptRestoredSessionState = acceptState
+                handles[tabId] = it
+              }
+          },
+        tabIdGenerator = { BrowserTabId("tab-${nextId++}") },
+      )
+
+    val saved =
+      listOf(
+        PersistedTabSnapshot(
+          tabId = "bg",
+          url = "https://example.org",
+          title = "Background",
+          groupId = null,
+          sortOrder = 0,
+          isDesktopMode = false,
+          isActive = false,
+          sessionState = "{\"entries\":[\"https://example.org\"]}",
+        ),
+        PersistedTabSnapshot(
+          tabId = "active",
+          url = "https://www.google.com/search?q=Wattpad",
+          title = "Wattpad",
+          groupId = null,
+          sortOrder = 1,
+          isDesktopMode = false,
+          isActive = true,
+          sessionState = "{\"entries\":[\"https://www.google.com/search?q=Wattpad\"]}",
+        ),
+      )
+
+    manager.restorePersistedSession(
+      savedGroups = emptyList(),
+      savedTabs = saved,
+      openActiveImmediately = true,
+    )
+
+    val bgHandle = handles.getValue(BrowserTabId("bg"))
+    val activeHandle = handles.getValue(BrowserTabId("active"))
+    assertTrue(bgHandle.loadedUris.isEmpty())
+    assertTrue(activeHandle.loadedUris.isEmpty())
+    assertEquals(0, bgHandle.openCount)
+    assertEquals(1, activeHandle.openCount)
+    assertEquals(1, activeHandle.restoredStates.size)
+  }
+
+  @Test
+  fun `hibernateBackgroundTabs releases only inactive non-private tabs and selectTab wakes them`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(initialUrl = "https://example.com")
+    val tab2 = harness.manager.createTab(initialUrl = "https://wattpad.com", select = true)
+    val h1 = harness.createdHandles.getValue(tab1)
+    val h2 = harness.createdHandles.getValue(tab2)
+
+    harness.manager.hibernateBackgroundTabs()
+    assertEquals(1, h1.hibernateCount)
+    assertEquals(0, h2.hibernateCount)
+    assertFalse(harness.manager.getTabState(tab1)!!.isSessionOpen)
+    assertTrue(harness.manager.getTabState(tab2)!!.isSessionOpen)
+
+    val openBeforeWake = h1.openCount
+    assertTrue(harness.manager.selectTab(tab1))
+    assertEquals(openBeforeWake + 1, h1.openCount)
+  }
+
+  @Test
+  fun `intent fallback extraction allows only safe http or https fallbacks`() {
+    val safeIntent =
+      "intent://open#Intent;scheme=https;package=com.example;S.browser_fallback_url=https%3A%2F%2Fwww.wattpad.com%2Flogin;end"
+    assertEquals("https://www.wattpad.com/login", UrlInputParser.extractIntentFallbackUrl(safeIntent))
+
+    val unsafeIntent =
+      "intent://open#Intent;S.browser_fallback_url=javascript%3Aalert(1);end"
+    assertNull(UrlInputParser.extractIntentFallbackUrl(unsafeIntent))
+    assertTrue(UrlInputParser.isSubframeSafeInternalUri("about:srcdoc"))
+    assertTrue(UrlInputParser.isTrustedAuthHost("https://accounts.google.com/ServiceLogin"))
+    assertFalse(UrlInputParser.isTrustedAuthHost("https://evil-accounts.google.com.attacker.test"))
   }
 }

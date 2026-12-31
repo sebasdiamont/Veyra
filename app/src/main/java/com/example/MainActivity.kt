@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
       val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
       val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
       val externalUrl by pendingExternalUrl.collectAsStateWithLifecycle()
+      val shouldAutoOpenRestored by
+        browserViewModel.shouldAutoOpenRestoredBrowser.collectAsStateWithLifecycle()
 
       LaunchedEffect(container) {
         container.browserEvents.collect { event ->
@@ -114,6 +116,7 @@ class MainActivity : ComponentActivity() {
       LaunchedEffect(externalUrl, browserUiState.preferences.openExternalLinksInVeyra) {
         val url = externalUrl ?: return@LaunchedEffect
         pendingExternalUrl.value = null
+        browserViewModel.consumeAutoOpenRestoredBrowser()
         if (browserUiState.preferences.openExternalLinksInVeyra) {
           browserViewModel.openExternalLink(url)
         } else {
@@ -307,6 +310,8 @@ class MainActivity : ComponentActivity() {
             onReopenClaimPrompt = homeViewModel::reopenClaimPrompt,
             onDismissAuthError = homeViewModel::dismissAuthError,
             onDismissAuthNotice = homeViewModel::dismissAuthNotice,
+            shouldAutoOpenRestoredBrowser = shouldAutoOpenRestored,
+            onAutoOpenRestoredBrowserConsumed = browserViewModel::consumeAutoOpenRestoredBrowser,
             contentPadding = innerPadding,
             modifier = Modifier.fillMaxSize(),
           )

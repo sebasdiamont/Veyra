@@ -1,6 +1,7 @@
 package com.sebasdiamont.veyra.core.engine
 
 import android.content.Context
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,10 +25,14 @@ class GeckoRuntimeProvider(
   private val config: BrowserEngineConfig = BrowserEngineConfig(),
 ) {
   private val appContext: Context = context.applicationContext
+  private val runtimePrefs =
+    appContext.getSharedPreferences(RUNTIME_FLAGS_PREFS, Context.MODE_PRIVATE)
   private val lock = Any()
 
   @Volatile private var runtimeInstance: GeckoRuntime? = null
   @Volatile private var pendingTrackingMode: TrackingProtectionMode = TrackingProtectionMode.STANDARD
+  @Volatile private var ultraOptimizationActive: Boolean =
+    runtimePrefs.getBoolean(KEY_ULTRA_OPTIMIZATION, false)
 
   private val _state = MutableStateFlow<BrowserEngineState>(BrowserEngineState.NotInitialized)
   val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
@@ -55,6 +60,7 @@ class GeckoRuntimeProvider(
         _state.value = BrowserEngineState.Initializing
         try {
           val contentBlocking = buildContentBlockingSettings(pendingTrackingMode)
+          val configFile = writeEngineConfigFile(ultraOptimizationActive)
           val settings =
             GeckoRuntimeSettings.Builder()
               .javaScriptEnabled(config.javaScriptEnabled)
@@ -70,6 +76,11 @@ class GeckoRuntimeProvider(
               .aboutConfigEnabled(false)
               .glMsaaLevel(0)
               .preferredColorScheme(pendingColorScheme)
+              .apply {
+                if (configFile != null) {
+                  configFilePath(configFile.absolutePath)
+                }
+              }
               .build()
           val runtime = GeckoRuntime.create(appContext, settings)
           runtimeInstance = runtime
@@ -100,6 +111,70 @@ class GeckoRuntimeProvider(
   }
 
   fun currentRuntimeOrNull(): GeckoRuntime? = runtimeInstance
+
+  /**
+   * Persists and applies engine-level Ultra Optimization settings: rewrites the GeckoView YAML
+   * config immediately (for the next process start) and tunes active runtime settings right away.
+   */
+  fun applyUltraOptimization(enabled: Boolean) {
+    if (ultraOptimizationActive != enabled) {
+      ultraOptimizationActive = enabled
+      runtimePrefs.edit().putBoolean(KEY_ULTRA_OPTIMIZATION, enabled).apply()
+      writeEngineConfigFile(enabled)
+    }
+    if (enabled) {
+      applyTrackingProtection(TrackingProtectionMode.STRICT)
+    }
+  }
+
+  private fun writeEngineConfigFile(ultraEnabled: Boolean): File? =
+    runCatching {
+      val yaml =
+        buildString {
+          appendLine("prefs:")
+          // Always-on cache, network, and first-paint speed tuning (preserves disk cache across restarts).
+          appendLine("  browser.cache.disk.enable: true")
+          appendLine("  browser.cache.disk.smart_size.enabled: true")
+          appendLine("  browser.cache.memory.enable: true")
+          appendLine("  network.http.http3.enable: true")
+          appendLine("  network.http.speculative-parallel-limit: 6")
+          appendLine("  network.dns.disablePrefetch: false")
+          appendLine("  network.dnsCacheEntries: 400")
+          appendLine("  network.dnsCacheExpiration: 3600")
+          appendLine("  network.prefetch-next: true")
+          appendLine("  network.predictor.enabled: true")
+          appendLine("  network.ssl_tokens_cache_capacity: 4096")
+          appendLine("  network.http.max-persistent-connections-per-server: 8")
+          appendLine("  nglayout.initialpaint.delay: 0")
+          appendLine("  nglayout.initialpaint.delay_in_oopif: 0")
+          appendLine("  content.notify.interval: 100000")
+          appendLine("  image.mem.decode_bytes_at_a_time: 65536")
+          appendLine("  dom.ipc.processPrelaunch.enabled: true")
+          if (ultraEnabled) {
+            appendLine("  toolkit.cosmeticAnimations.enabled: false")
+            appendLine("  ui.prefersReducedMotion: 1")
+            appendLine("  general.smoothScroll: false")
+            appendLine("  media.autoplay.default: 5")
+            appendLine("  media.autoplay.blocking_policy: 2")
+            appendLine("  media.preload.default: 1")
+            appendLine("  dom.webnotifications.enabled: false")
+            appendLine("  browser.cache.disk.capacity: 524288")
+            appendLine("  browser.cache.memory.capacity: 65536")
+            appendLine("  browser.sessionhistory.max_total_viewers: 2")
+            appendLine("  network.http.pacing.requests.enabled: false")
+            appendLine("  image.animation_mode: \"once\"")
+            appendLine("  dom.enable_performance_observer: false")
+            appendLine("  privacy.trackingprotection.cryptomining.enabled: true")
+            appendLine("  privacy.trackingprotection.fingerprinting.enabled: true")
+          } else {
+            appendLine("  browser.cache.memory.capacity: -1")
+            appendLine("  browser.sessionhistory.max_total_viewers: -1")
+          }
+        }
+      File(appContext.filesDir, CONFIG_FILE_NAME).apply {
+        writeText(yaml, Charsets.UTF_8)
+      }
+    }.getOrNull()
 
   /** Updates real GeckoView Enhanced Tracking Protection (`STANDARD`, `STRICT`, or `OFF`). */
   fun applyTrackingProtection(mode: TrackingProtectionMode) {
@@ -268,6 +343,10 @@ class GeckoRuntimeProvider(
   }
 
   companion object {
+    private const val RUNTIME_FLAGS_PREFS = "veyra_runtime_flags"
+    private const val KEY_ULTRA_OPTIMIZATION = "ultra_optimization_enabled"
+    private const val CONFIG_FILE_NAME = "geckoview-config.yaml"
+
     fun defaultTranslationLanguages(): List<TranslationLanguageOption> =
       listOf(
         TranslationLanguageOption("es", "Español"),

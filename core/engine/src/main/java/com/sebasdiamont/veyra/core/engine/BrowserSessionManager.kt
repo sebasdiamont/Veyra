@@ -161,11 +161,19 @@ class BrowserSessionManager(
       }
     applySessionPriorityAssignments(priorityAssignments)
 
-    if (!restoredSessionState.isNullOrBlank() && !isPrivate) {
-      handle.restoreSessionState(restoredSessionState)
-    }
+    val stateRestored =
+      if (!restoredSessionState.isNullOrBlank() && !isPrivate) {
+        handle.restoreSessionStateWithResult(restoredSessionState)
+      } else {
+        false
+      }
 
-    if (normalizedInitialUrl.isNotEmpty()) {
+    if (stateRestored) {
+      // Avoid calling loadUri right after restoreState so GeckoView preserves history and cache.
+      if (openImmediately) {
+        handle.open()
+      }
+    } else if (normalizedInitialUrl.isNotEmpty()) {
       handle.loadUri(normalizedInitialUrl)
     } else if (openImmediately) {
       handle.open()
@@ -176,11 +184,13 @@ class BrowserSessionManager(
 
   /** Selects an existing tab as active, returning `false` if the tab does not exist. */
   fun selectTab(tabId: BrowserTabId): Boolean {
-    val handle =
+    val (handle, shouldWake) =
       synchronized(lock) {
         val target = handles[tabId] ?: return false
         activeTabId = tabId
-        target
+        val st = tabStates[tabId]
+        val needsOpen = st != null && !st.isSessionOpen && st.url.isNotBlank()
+        target to needsOpen
       }
     handle.markActive(clockMillis())
     val assignments =
@@ -192,6 +202,9 @@ class BrowserSessionManager(
         collectSessionPriorityAssignmentsLocked()
       }
     applySessionPriorityAssignments(assignments)
+    if (shouldWake) {
+      handle.open()
+    }
     return true
   }
 
@@ -528,20 +541,27 @@ class BrowserSessionManager(
 
   fun exportGroups(): List<TabGroup> = synchronized(lock) { groups.values.toList() }
 
-  fun restorePersistedSession(savedGroups: List<TabGroup>, savedTabs: List<PersistedTabSnapshot>) {
+  fun restorePersistedSession(
+    savedGroups: List<TabGroup>,
+    savedTabs: List<PersistedTabSnapshot>,
+    openActiveImmediately: Boolean = false,
+  ) {
     if (savedTabs.isEmpty()) return
     synchronized(lock) {
       if (handles.isNotEmpty()) return
       savedGroups.forEach { groups[it.id] = it }
     }
+    val ordered = savedTabs.sortedBy { it.sortOrder }
+    val activeSnap = ordered.firstOrNull { it.isActive } ?: ordered.last()
     var restoredActiveId: BrowserTabId? = null
-    savedTabs.sortedBy { it.sortOrder }.forEach { snap ->
+    ordered.forEach { snap ->
       val preferredId = BrowserTabId(snap.tabId)
       val groupId = snap.groupId?.let { TabGroupId(it) }?.takeIf { synchronized(lock) { groups.containsKey(it) } }
+      val isSelected = snap.tabId == activeSnap.tabId
       createTab(
         initialUrl = snap.url.takeIf { it.isNotBlank() },
-        select = snap.isActive,
-        openImmediately = false,
+        select = isSelected,
+        openImmediately = openActiveImmediately && isSelected,
         isPrivate = false,
         isDesktopMode = snap.isDesktopMode,
         groupId = groupId,
@@ -551,13 +571,25 @@ class BrowserSessionManager(
       synchronized(lock) {
         tabStates[preferredId]?.let { tabStates[preferredId] = it.copy(title = snap.title) }
       }
-      if (snap.isActive) restoredActiveId = preferredId
+      if (isSelected) restoredActiveId = preferredId
     }
     if (restoredActiveId != null) {
       selectTab(restoredActiveId)
     } else {
       synchronized(lock) { publishLocked() }
     }
+  }
+
+  /** Releases native sessions of inactive non-private tabs while keeping their saved state intact. */
+  fun hibernateBackgroundTabs() {
+    val backgroundHandles =
+      synchronized(lock) {
+        val currentActive = activeTabId
+        handles.entries
+          .filter { (id, _) -> id != currentActive && tabStates[id]?.isPrivate == false }
+          .map { it.value }
+      }
+    backgroundHandles.forEach { it.hibernate() }
   }
 
   fun getTabState(tabId: BrowserTabId): BrowserTabState? =
@@ -586,16 +618,29 @@ class BrowserSessionManager(
     isPrivate: Boolean,
     openerTabId: BrowserTabId,
   ): GeckoSession? {
-    if (!UrlInputParser.isAllowedNavigationUri(uri)) return null
+    val trimmed = uri.trim()
+    val allowed = trimmed.isEmpty() || UrlInputParser.isAllowedNavigationUri(trimmed)
+    if (!allowed) return null
     val newTabId =
       createTab(
         initialUrl = null,
         select = true,
-        openImmediately = true,
+        openImmediately = false,
         isPrivate = isPrivate,
         openerTabId = openerTabId,
       )
-    return getGeckoSessionOrNull(newTabId)
+    val handle = synchronized(lock) { handles[newTabId] } ?: return null
+    // GeckoView requires onNewSession to return a freshly created, UNOPENED GeckoSession.
+    val newSession = handle.prepareNewWindowSession() ?: return null
+    if (trimmed.isNotEmpty() && !trimmed.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) {
+      synchronized(lock) {
+        tabStates[newTabId]?.let {
+          tabStates[newTabId] = it.copy(url = trimmed, isLoading = true, progress = 5)
+          publishLocked()
+        }
+      }
+    }
+    return newSession
   }
 
   private fun handleTabStateChanged(updated: BrowserTabState) {

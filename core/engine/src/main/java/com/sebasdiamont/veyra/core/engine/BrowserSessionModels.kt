@@ -353,6 +353,8 @@ interface BrowserSessionCallbacks {
   fun resolveStoredPermission(origin: String, kind: BrowserPermissionKind): PermissionDecision =
     PermissionDecision.ASK
 
+  fun hasExplicitPermissionOverride(origin: String, kind: BrowserPermissionKind): Boolean = false
+
   fun isPopupBlockingEnabled(): Boolean = true
 
   fun isTrackingProtectionEnabled(): Boolean = true
@@ -395,6 +397,15 @@ interface TabSessionHandle {
   fun restoreOriginalLanguage() = Unit
 
   fun restoreSessionState(serialized: String) = Unit
+
+  /** Returns `true` when [serialized] was valid and queued/applied so callers avoid wiping history. */
+  fun restoreSessionStateWithResult(serialized: String): Boolean {
+    restoreSessionState(serialized)
+    return false
+  }
+
+  /** Creates and returns an unopened [GeckoSession] with delegates attached for `onNewSession`. */
+  fun prepareNewWindowSession(): GeckoSession? = null
 
   fun setReaderModeActive(active: Boolean) = Unit
 
