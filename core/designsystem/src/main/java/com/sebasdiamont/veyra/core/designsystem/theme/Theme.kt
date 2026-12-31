@@ -28,7 +28,16 @@ enum class VeyraAccentPalette(val label: String) {
   INDIGO("Índigo"),
   TEAL("Turquesa"),
   ROSE("Rosa"),
-  AMBER("Ámbar"),
+  AMBER("Ámbar");
+
+  fun swatchColor(dark: Boolean): Color =
+    when (this) {
+      PURPLE -> if (dark) VeyraDarkPrimary else VeyraLightPrimary
+      INDIGO -> if (dark) Color(0xFFA6B4FF) else Color(0xFF3949AB)
+      TEAL -> if (dark) Color(0xFF6CDAD0) else Color(0xFF006A61)
+      ROSE -> if (dark) Color(0xFFFFAEC9) else Color(0xFFAC2F61)
+      AMBER -> if (dark) Color(0xFFFFC870) else Color(0xFF8C5A00)
+    }
 }
 
 @Immutable

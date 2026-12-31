@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -28,7 +30,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,10 +64,16 @@ import com.sebasdiamont.veyra.core.data.local.BookmarkFolderEntity
 import com.sebasdiamont.veyra.core.data.local.HistoryEntryEntity
 import com.sebasdiamont.veyra.core.data.local.ReadingListItemEntity
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
+import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun LibraryScreen(
@@ -139,14 +147,14 @@ fun LibraryScreen(
           }
         }
 
-        // Shared search box
+        // Pill search box
         OutlinedTextField(
           value = searchQuery,
           onValueChange = { searchQuery = it },
           placeholder = { Text("Buscar en ${tabs[selectedTabIndex].lowercase()}…") },
           leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
           singleLine = true,
-          shape = RoundedCornerShape(16.dp),
+          shape = CircleShape,
           modifier =
             Modifier.fillMaxWidth()
               .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -313,22 +321,28 @@ private fun BookmarksTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        items(filtered, key = { it.id }) { bm ->
+        items(filtered, key = { it.id }, contentType = { "bookmark" }) { bm ->
+          val isDark = VeyraTheme.extendedColors.isDark
+          val domain = remember(bm.url) { UrlInputParser.extractDomain(bm.url).ifBlank { bm.url } }
+          val accent = remember(domain) { libraryDomainAccent(domain) }
           Surface(
-            modifier = Modifier.fillMaxWidth().clickable { onOpen(bm) }.testTag("library_bookmark_${bm.id}"),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .clickable { onOpen(bm) }
+                .testTag("library_bookmark_${bm.id}"),
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+              modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+              VeyraDomainBadge(label = domain.ifBlank { bm.title }, accentColor = accent, size = 38.dp, cornerRadius = 12.dp)
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(bm.title.ifBlank { bm.url }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(bm.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(bm.title.ifBlank { domain }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(domain, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${bm.folder} · ${bm.useCount} aperturas", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
               }
               IconButton(onClick = { onToggleFavorite(bm.id, !bm.isFavorite) }) {
@@ -408,18 +422,22 @@ private fun ReadingListTabContent(
     }
 
     if (filtered.isEmpty()) {
-      LibraryEmptyState(Icons.Outlined.MenuBook, "Lista de lectura vacía", "Guarda artículos desde el menú del navegador.")
+      LibraryEmptyState(Icons.AutoMirrored.Outlined.MenuBook, "Lista de lectura vacía", "Guarda artículos desde el menú del navegador.")
     } else {
       LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        items(filtered, key = { it.id }) { item ->
+        items(filtered, key = { it.id }, contentType = { "reading" }) { item ->
+          val isDark = VeyraTheme.extendedColors.isDark
           Surface(
-            modifier = Modifier.fillMaxWidth().clickable { onOpen(item) }.testTag("reading_item_${item.id}"),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .clickable { onOpen(item) }
+                .testTag("reading_item_${item.id}"),
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
           ) {
             Row(
               modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -503,20 +521,28 @@ private fun HistoryTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        items(filtered, key = { it.id }) { entry ->
+        items(filtered, key = { it.id }, contentType = { "history" }) { entry ->
+          val isDark = VeyraTheme.extendedColors.isDark
+          val domain = remember(entry.url) { UrlInputParser.extractDomain(entry.url).ifBlank { entry.url } }
+          val accent = remember(domain) { libraryDomainAccent(domain) }
           Surface(
-            modifier = Modifier.fillMaxWidth().clickable { onOpen(entry) }.testTag("history_item_${entry.id}"),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .clickable { onOpen(entry) }
+                .testTag("history_item_${entry.id}"),
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+              modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
               verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+              VeyraDomainBadge(label = domain.ifBlank { entry.title }, accentColor = accent, size = 36.dp, cornerRadius = 11.dp)
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(entry.title.ifBlank { entry.url }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(entry.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(entry.title.ifBlank { domain }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(domain, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(timeFormat.format(Date(entry.visitedAtMillis)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
               IconButton(onClick = { onDelete(entry.id) }) {
@@ -530,6 +556,12 @@ private fun HistoryTabContent(
   }
 }
 
+private fun libraryDomainAccent(domain: String): Color {
+  val palette = listOf(Color(0xFF9C7CFF), Color(0xFF6B85FF), Color(0xFF33B8AC), Color(0xFFEB6B96), Color(0xFFF0A948), Color(0xFF5FA8E8))
+  if (domain.isBlank()) return palette.first()
+  return palette[abs(domain.hashCode()) % palette.size]
+}
+
 @Composable
 private fun LibraryEmptyState(
   icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -539,9 +571,9 @@ private fun LibraryEmptyState(
   Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), modifier = Modifier.size(40.dp))
+      VeyraIconSquircle(icon = icon, tint = MaterialTheme.colorScheme.primary, size = 60.dp, iconSize = 28.dp, cornerRadius = 20.dp)
       Text(title, style = MaterialTheme.typography.titleMedium)
       Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       Spacer(Modifier.size(4.dp))

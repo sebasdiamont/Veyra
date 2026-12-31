@@ -1,6 +1,7 @@
 package com.sebasdiamont.veyra.feature.home
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,11 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,13 +45,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
 import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraSectionHeader
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TranslationLanguageOption
@@ -88,6 +101,8 @@ fun SettingsScreen(
     onUpdatePreferences { prefs -> prefs.copy(homePageUrl = trimmed) }
   }
 
+  val isDark = VeyraTheme.extendedColors.isDark
+
   VeyraAmbientBackground(modifier = modifier) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
       Column(
@@ -99,14 +114,26 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+          Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier =
+              Modifier.size(48.dp)
+                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+          ) {
+            IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
+              Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+            }
           }
-          Text("Ajustes", style = MaterialTheme.typography.titleLarge)
+          Text(
+            "Ajustes",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+          )
         }
 
         Column(
@@ -114,7 +141,12 @@ fun SettingsScreen(
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
           // Search engine
-          SettingsSectionCard("Motor de búsqueda") {
+          SettingsSectionCard(
+            title = "Motor de búsqueda",
+            icon = Icons.Outlined.Search,
+            tint = MaterialTheme.colorScheme.primary,
+            isDark = isDark,
+          ) {
             val engineOptions =
               listOf(
                 "GOOGLE" to "Google",
@@ -149,7 +181,12 @@ fun SettingsScreen(
           }
 
           // Navigation & Startup
-          SettingsSectionCard("Inicio y navegación") {
+          SettingsSectionCard(
+            title = "Inicio y navegación",
+            icon = Icons.Outlined.Public,
+            tint = MaterialTheme.colorScheme.tertiary,
+            isDark = isDark,
+          ) {
             OutlinedTextField(
               value = homePageDraft,
               onValueChange = { homePageDraft = it },
@@ -209,7 +246,12 @@ fun SettingsScreen(
           }
 
           // Translation default
-          SettingsSectionCard("Idioma de traducción predeterminado") {
+          SettingsSectionCard(
+            title = "Idioma de traducción predeterminado",
+            icon = Icons.Outlined.Translate,
+            tint = MaterialTheme.colorScheme.secondary,
+            isDark = isDark,
+          ) {
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -226,7 +268,12 @@ fun SettingsScreen(
           }
 
           // Appearance
-          SettingsSectionCard("Apariencia") {
+          SettingsSectionCard(
+            title = "Apariencia",
+            icon = Icons.Outlined.Palette,
+            tint = MaterialTheme.colorScheme.primary,
+            isDark = isDark,
+          ) {
             Text("Tema", style = MaterialTheme.typography.labelLarge)
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -252,9 +299,26 @@ fun SettingsScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               VeyraAccentPalette.entries.forEach { palette ->
+                val swatch = palette.swatchColor(isDark)
+                val isSelected = preferences.accentColorKey == palette.name
                 FilterChip(
-                  selected = preferences.accentColorKey == palette.name,
+                  selected = isSelected,
                   onClick = { onUpdatePreferences { it.copy(accentColorKey = palette.name) } },
+                  leadingIcon = {
+                    Box(
+                      modifier =
+                        Modifier.size(16.dp)
+                          .clip(CircleShape)
+                          .background(swatch)
+                          .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color =
+                              if (isSelected) MaterialTheme.colorScheme.onSurface
+                              else Color.White.copy(alpha = 0.4f),
+                            shape = CircleShape,
+                          ),
+                    )
+                  },
                   label = { Text(palette.label) },
                   modifier = Modifier.heightIn(min = 48.dp).testTag("accent_chip_${palette.name}"),
                 )
@@ -289,6 +353,7 @@ fun SettingsScreen(
           // Privacy shortcut
           OutlinedButton(
             onClick = onOpenPrivacy,
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_privacy_button"),
           ) {
             Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -304,19 +369,24 @@ fun SettingsScreen(
 @Composable
 private fun SettingsSectionCard(
   title: String,
+  icon: ImageVector,
+  tint: Color,
+  isDark: Boolean,
   content: @Composable () -> Unit,
 ) {
   Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier =
+      Modifier.fillMaxWidth()
+        .veyraGlassSurface(cornerRadius = 22.dp, isDark = isDark),
+    shape = RoundedCornerShape(22.dp),
+    color = Color.Transparent,
+    contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text(title, style = MaterialTheme.typography.titleMedium)
+      VeyraSectionHeader(icon = icon, title = title, tint = tint)
       content()
     }
   }

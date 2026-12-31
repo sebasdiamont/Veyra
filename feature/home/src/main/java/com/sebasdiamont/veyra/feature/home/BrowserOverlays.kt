@@ -76,7 +76,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import com.sebasdiamont.veyra.core.data.preferences.ReaderThemeMode
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityState
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
 import com.sebasdiamont.veyra.core.engine.FindInPageState
@@ -202,6 +207,7 @@ fun SecurityDetailsDialog(
   onClearSiteData: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val isDark = VeyraTheme.extendedColors.isDark
   val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
   val (title, description, icon, tint) =
     when (security.status) {
@@ -242,71 +248,165 @@ fun SecurityDetailsDialog(
         )
     }
 
+  val statusBadgeLabel =
+    when (security.status) {
+      BrowserSecurityStatus.SECURE -> "Cifrado activo"
+      BrowserSecurityStatus.MIXED_CONTENT -> "Mixto"
+      BrowserSecurityStatus.SECURITY_EXCEPTION -> "Certificado"
+      BrowserSecurityStatus.INSECURE -> "Sin cifrar"
+      BrowserSecurityStatus.UNKNOWN -> "Información"
+    }
+
   AlertDialog(
     onDismissRequest = onDismiss,
-    icon = { Icon(icon, contentDescription = null, tint = tint) },
-    title = { Text(text = title, style = MaterialTheme.typography.titleLarge) },
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    shape = RoundedCornerShape(26.dp),
+    icon = {
+      VeyraIconSquircle(
+        icon = icon,
+        tint = tint,
+        size = 48.dp,
+        iconSize = 24.dp,
+        cornerRadius = 15.dp,
+      )
+    },
+    title = {
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(text = title, style = MaterialTheme.typography.titleLarge)
+        VeyraStatusPill(label = statusBadgeLabel, dotColor = tint)
+      }
+    },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(text = description, style = MaterialTheme.typography.bodyMedium)
-        if (security.host?.isNotBlank() == true || url.isNotBlank()) {
-          Text(
-            text = "Sitio: ${security.host ?: url}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
+
+        // Brave Shields-inspired privacy readout card
+        val shieldAccent =
+          if (blockedTrackersCount > 0) MaterialTheme.colorScheme.tertiary
+          else MaterialTheme.colorScheme.primary
         Surface(
-          shape = RoundedCornerShape(12.dp),
-          color = MaterialTheme.colorScheme.surfaceContainer,
-          modifier = Modifier.fillMaxWidth(),
+          modifier =
+            Modifier.fillMaxWidth()
+              .veyraGlassSurface(
+                cornerRadius = 18.dp,
+                isDark = isDark,
+                tintColor = shieldAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
+              ),
+          shape = RoundedCornerShape(18.dp),
+          color = Color.Transparent,
+          contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
           Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
           ) {
-            Icon(
-              Icons.Outlined.Shield,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.size(18.dp),
+            VeyraIconSquircle(
+              icon = Icons.Outlined.Shield,
+              tint = shieldAccent,
+              size = 44.dp,
+              iconSize = 22.dp,
+              cornerRadius = 14.dp,
             )
-            Column {
-              Text(
-                text = "Rastreadores bloqueados en esta pestaña: $blockedTrackersCount",
-                style = MaterialTheme.typography.labelLarge,
-              )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = blockedTrackersCount.toString(),
+                  style = MaterialTheme.typography.headlineMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = shieldAccent,
+                )
+                Text(
+                  text = if (blockedTrackersCount == 1) "rastreador bloqueado" else "rastreadores bloqueados",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.padding(bottom = 4.dp),
+                )
+              }
               Text(
                 text =
                   if (isPrivate) "Pestaña privada · sin historial ni cookies persistentes"
-                  else "Protección contra rastreadores de GeckoView",
+                  else "Escudo activo de GeckoView en esta pestaña",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
           }
         }
+
+        if (security.host?.isNotBlank() == true || url.isNotBlank()) {
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp),
+              )
+              Text(
+                text = security.host ?: url,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+
         security.certificate?.let { cert ->
-          HorizontalDivider()
-          Text(
-            text = "Detalles del certificado",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          cert.subject?.let {
-            Text("Titular: $it", style = MaterialTheme.typography.bodySmall)
-          }
-          cert.issuer?.let {
-            Text("Emisor: $it", style = MaterialTheme.typography.bodySmall)
-          }
-          val validFrom = cert.validFromMillis
-          val validTo = cert.validToMillis
-          if (validFrom != null && validTo != null) {
-            Text(
-              "Vigencia: ${dateFormat.format(Date(validFrom))} – ${dateFormat.format(Date(validTo))}",
-              style = MaterialTheme.typography.bodySmall,
-            )
+          Surface(
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(cornerRadius = 16.dp, isDark = isDark),
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = "Detalles del certificado",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+              )
+              cert.subject?.let {
+                Text("Titular: $it", style = MaterialTheme.typography.bodySmall)
+              }
+              cert.issuer?.let {
+                Text(
+                  "Emisor: $it",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              val validFrom = cert.validFromMillis
+              val validTo = cert.validToMillis
+              if (validFrom != null && validTo != null) {
+                Text(
+                  "Vigencia: ${dateFormat.format(Date(validFrom))} – ${dateFormat.format(Date(validTo))}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
           }
         }
       }

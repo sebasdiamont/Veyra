@@ -90,7 +90,11 @@ import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraBrandMark
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import com.sebasdiamont.veyra.core.sync.AuthSessionState
@@ -132,6 +136,7 @@ fun HomeScreen(
   val focusManager = LocalFocusManager.current
   val scrollState = rememberScrollState()
   val coroutineScope = rememberCoroutineScope()
+  val isDark = VeyraTheme.extendedColors.isDark
 
   var omniboxText by remember { mutableStateOf("") }
   var isOmniboxFocused by remember { mutableStateOf(false) }
@@ -175,50 +180,64 @@ fun HomeScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        // Minimal Chrome/Safari top utility bar
+        // Floating Liquid Glass top utility bar
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          IconButton(
+          Surface(
             onClick = onCycleThemeMode,
-            modifier = Modifier.testTag("home_theme_toggle_button"),
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier =
+              Modifier.size(48.dp)
+                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark)
+                .testTag("home_theme_toggle_button"),
           ) {
-            AnimatedContent(
-              targetState = themeMode,
-              transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-              label = "theme_icon_transition",
-            ) { mode ->
-              val (icon, desc) =
-                when (mode) {
-                  VeyraThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto to "Tema automático"
-                  VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro"
-                  VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro"
-                }
-              Icon(
-                imageVector = icon,
-                contentDescription = desc,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp),
-              )
+            Box(contentAlignment = Alignment.Center) {
+              AnimatedContent(
+                targetState = themeMode,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+                label = "theme_icon_transition",
+              ) { mode ->
+                val (icon, desc) =
+                  when (mode) {
+                    VeyraThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto to "Tema automático"
+                    VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro"
+                    VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro"
+                  }
+                Icon(
+                  imageVector = icon,
+                  contentDescription = desc,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
           }
 
           Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            IconButton(
+            Surface(
               onClick = onOpenSettings,
-              modifier = Modifier.testTag("home_top_settings_button"),
+              shape = CircleShape,
+              color = Color.Transparent,
+              modifier =
+                Modifier.size(48.dp)
+                  .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark)
+                  .testTag("home_top_settings_button"),
             ) {
-              Icon(
-                imageVector = Icons.Outlined.Settings,
-                contentDescription = "Ajustes",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp),
-              )
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Outlined.Settings,
+                  contentDescription = "Ajustes",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
             }
             IconButton(
               onClick = {
@@ -270,20 +289,27 @@ fun HomeScreen(
           }
         }
 
-        Spacer(modifier = Modifier.height(52.dp))
+        Spacer(modifier = Modifier.height(44.dp))
 
-        // Clean centered Chrome/Safari brand mark + wordmark
-        VeyraBrandMark(contentDescription = "Veyra", size = 64.dp)
+        // Dimensional centered brand lens + Sora wordmark + subtle engine/privacy status chip
+        VeyraBrandMark(contentDescription = "Veyra", size = 72.dp)
         Spacer(modifier = Modifier.height(14.dp))
         Text(
           text = "Veyra",
           style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold),
           color = MaterialTheme.colorScheme.onBackground,
         )
+        Spacer(modifier = Modifier.height(8.dp))
+        VeyraStatusPill(
+          label = "$searchEngineName · Protección activa",
+          dotColor = MaterialTheme.colorScheme.tertiary,
+          containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
-        // Floating pill search & URL omnibox
+        // Floating Liquid Glass search & URL omnibox capsule
         Column(
           modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -291,22 +317,19 @@ fun HomeScreen(
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .heightIn(min = 58.dp)
+                .veyraGlassSurface(
+                  cornerRadius = 29.dp,
+                  isDark = isDark,
+                  focusedAccent =
+                    if (omniboxError != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                  isFocused = isOmniboxFocused || omniboxError != null,
+                )
                 .testTag("provisional_omnibox_preview"),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = if (isOmniboxFocused) 6.dp else 2.dp,
-            border =
-              BorderStroke(
-                width = if (isOmniboxFocused) 1.5.dp else 0.75.dp,
-                color =
-                  when {
-                    omniboxError != null -> MaterialTheme.colorScheme.error
-                    isOmniboxFocused -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                  },
-              ),
+            color = Color.Transparent,
+            shadowElevation = if (isOmniboxFocused) 10.dp else 4.dp,
           ) {
             Row(
               modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
@@ -400,9 +423,15 @@ fun HomeScreen(
               Surface(
                 onClick = onOpenBrowser,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_open_browser_button"),
+                color = Color.Transparent,
+                modifier =
+                  Modifier.heightIn(min = 48.dp)
+                    .veyraGlassSurface(
+                      cornerRadius = 24.dp,
+                      isDark = isDark,
+                      tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    )
+                    .testTag("home_open_browser_button"),
               ) {
                 Row(
                   modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -532,12 +561,13 @@ fun HomeScreen(
             modifier = Modifier.testTag("status_card_firebase"),
           )
 
-          // Clean compact utility rows (Safari-style bottom links)
+          // Glass compact utility rows (Safari / iOS 26 style bottom links)
           Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(cornerRadius = 20.dp, isDark = isDark),
+            shape = RoundedCornerShape(20.dp),
+            color = Color.Transparent,
           ) {
             Column(modifier = Modifier.fillMaxWidth()) {
               HomeFooterLinkRow(
@@ -583,30 +613,37 @@ private fun HomeShortcutTile(
   label: String,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
-  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+  containerColor: Color = Color.Unspecified,
   iconTint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
+  val isDark = VeyraTheme.extendedColors.isDark
   Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(16.dp))
+        .clip(RoundedCornerShape(18.dp))
         .clickable(onClick = onClick)
         .padding(vertical = 8.dp, horizontal = 4.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     Surface(
-      modifier = Modifier.size(56.dp),
+      modifier =
+        Modifier.size(58.dp)
+          .veyraGlassSurface(
+            cornerRadius = 18.dp,
+            isDark = isDark,
+            tintColor = containerColor,
+          ),
       shape = RoundedCornerShape(18.dp),
-      color = containerColor,
-      border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+      color = Color.Transparent,
+      shadowElevation = 3.dp,
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = icon,
           contentDescription = label,
           tint = iconTint,
-          modifier = Modifier.size(24.dp),
+          modifier = Modifier.size(23.dp),
         )
       }
     }
@@ -629,33 +666,23 @@ private fun BookmarkFavoriteTile(
 ) {
   val domain = remember(bookmark.url) { UrlInputParser.extractDomain(bookmark.url) }
   val label = bookmark.title.trim().ifBlank { domain.ifBlank { bookmark.url } }
-  val initial = (domain.firstOrNull() ?: label.firstOrNull() ?: 'V').uppercaseChar()
   val tileTint = remember(domain) { bookmarkAccentColor(domain) }
 
   Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(16.dp))
+        .clip(RoundedCornerShape(18.dp))
         .clickable(onClick = onClick)
         .padding(vertical = 8.dp, horizontal = 4.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Surface(
-      modifier = Modifier.size(56.dp),
-      shape = RoundedCornerShape(18.dp),
-      color = tileTint.copy(alpha = 0.16f),
-      border = BorderStroke(0.5.dp, tileTint.copy(alpha = 0.32f)),
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Text(
-          text = initial.toString(),
-          style = MaterialTheme.typography.headlineSmall,
-          fontWeight = FontWeight.SemiBold,
-          color = tileTint,
-        )
-      }
-    }
+    VeyraDomainBadge(
+      label = domain.ifBlank { label },
+      accentColor = tileTint,
+      size = 56.dp,
+      cornerRadius = 18.dp,
+    )
     Text(
       text = label,
       style = MaterialTheme.typography.labelMedium,
@@ -679,22 +706,24 @@ private fun HomeFooterLinkRow(
     modifier =
       modifier
         .fillMaxWidth()
-        .heightIn(min = 52.dp)
+        .heightIn(min = 56.dp)
         .clickable(onClick = onClick)
-        .padding(horizontal = 16.dp, vertical = 12.dp),
+        .padding(horizontal = 14.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
+    VeyraIconSquircle(
+      icon = icon,
       tint = MaterialTheme.colorScheme.primary,
-      modifier = Modifier.size(20.dp),
+      size = 34.dp,
+      iconSize = 18.dp,
+      cornerRadius = 10.dp,
     )
     Column(modifier = Modifier.weight(1f)) {
       Text(
         text = label,
         style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onSurface,
       )
       if (!subtitle.isNullOrBlank()) {

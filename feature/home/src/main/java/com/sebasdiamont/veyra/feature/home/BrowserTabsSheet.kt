@@ -2,6 +2,9 @@ package com.sebasdiamont.veyra.feature.home
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -25,9 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +47,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,11 +76,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
@@ -124,6 +133,7 @@ fun BrowserTabsOverviewSheet(
   var segment by remember { mutableStateOf(initialSegment) }
   var selectedGroupFilter by remember { mutableStateOf<TabGroupId?>(null) }
   var searchQuery by remember { mutableStateOf("") }
+  var compactListMode by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showCreateGroupDialog by remember { mutableStateOf(false) }
 
@@ -209,10 +219,16 @@ fun BrowserTabsOverviewSheet(
           }
         }
 
-        // Center pill switcher
+        // Center Liquid Glass pill switcher
         Surface(
-          shape = RoundedCornerShape(18.dp),
-          color = chromeControlBg,
+          shape = RoundedCornerShape(20.dp),
+          color = Color.Transparent,
+          modifier =
+            Modifier.veyraGlassSurface(
+              cornerRadius = 20.dp,
+              isDark = isDark || isPrivateView,
+              tintColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+            ),
         ) {
           Row(
             modifier = Modifier.padding(4.dp),
@@ -334,20 +350,25 @@ fun BrowserTabsOverviewSheet(
         }
       }
 
-      // Chrome-style pill search bar: "Buscar pestañas"
+      // Liquid Glass pill search bar + Grid/List layout toggle
       Surface(
         modifier =
           Modifier.fillMaxWidth()
             .padding(horizontal = 14.dp)
             .padding(bottom = 10.dp)
-            .heightIn(min = 50.dp),
+            .heightIn(min = 50.dp)
+            .veyraGlassSurface(
+              cornerRadius = 25.dp,
+              isDark = isDark || isPrivateView,
+              tintColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+            ),
         shape = CircleShape,
-        color = chromeControlBg,
+        color = Color.Transparent,
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+          modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Icon(
             imageVector = Icons.Rounded.Search,
@@ -383,6 +404,17 @@ fun BrowserTabsOverviewSheet(
                 modifier = Modifier.size(18.dp),
               )
             }
+          }
+          IconButton(
+            onClick = { compactListMode = !compactListMode },
+            modifier = Modifier.testTag("tabs_layout_toggle_button"),
+          ) {
+            Icon(
+              imageVector = if (compactListMode) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
+              contentDescription = if (compactListMode) "Ver en cuadrícula" else "Ver en lista compacta",
+              tint = mutedContent,
+              modifier = Modifier.size(20.dp),
+            )
           }
         }
       }
@@ -483,6 +515,24 @@ fun BrowserTabsOverviewSheet(
                 Text(if (isPrivateView) "Nueva privada" else "Nueva pestaña")
               }
             }
+          }
+        }
+      } else if (compactListMode) {
+        // Arc / Safari-inspired compact stack list for scanning 10+ tabs quickly
+        LazyColumn(
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 20.dp),
+        ) {
+          items(items = filteredTabs, key = { it.id.value }, contentType = { "tab_row" }) { tab ->
+            CompactTabListRow(
+              tab = tab,
+              isActive = tab.id == activeTabId,
+              isDark = isDark || isPrivateView,
+              groupColor = tab.groupId?.let { groupsById[it]?.color?.toComposeColor() },
+              onSelect = { onSelectTab(tab.id) },
+              onClose = { onCloseTab(tab.id) },
+            )
           }
         }
       } else {
@@ -590,22 +640,32 @@ private fun ChromeTabCard(
     if (tab.isPrivate) Color(0xFF8C6FE8) else tabAccentColor(domain)
   }
 
-  Box {
+  val scale by animateFloatAsState(
+    targetValue = if (isActive) 1.0f else 0.975f,
+    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    label = "tab_card_scale",
+  )
+
+  Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
     Surface(
       modifier =
         Modifier.fillMaxWidth()
           .aspectRatio(0.76f)
-          .clip(RoundedCornerShape(20.dp))
+          .clip(RoundedCornerShape(22.dp))
           .combinedClickable(
             onClick = onSelect,
             onLongClick = { showLongPressMenu = true },
           )
           .testTag("tab_card_${tab.id.value}"),
-      shape = RoundedCornerShape(20.dp),
+      shape = RoundedCornerShape(22.dp),
       color = frameColor,
+      shadowElevation = if (isActive) 8.dp else 2.dp,
       border =
-        if (!isActive && groupColor != null) BorderStroke(1.5.dp, groupColor.copy(alpha = 0.85f))
-        else null,
+        when {
+          isActive -> BorderStroke(1.2.dp, Color.White.copy(alpha = if (isDark) 0.45f else 0.65f))
+          groupColor != null -> BorderStroke(1.5.dp, groupColor.copy(alpha = 0.85f))
+          else -> BorderStroke(0.6.dp, Color.White.copy(alpha = if (isDark) 0.12f else 0.4f))
+        },
     ) {
       Column(modifier = Modifier.fillMaxSize()) {
         // Ultra-clean Chrome header: favicon/monogram + 1-line title + × close button
@@ -839,6 +899,89 @@ private fun CreateTabGroupDialog(
       }
     },
   )
+}
+
+@Composable
+private fun CompactTabListRow(
+  tab: BrowserTabState,
+  isActive: Boolean,
+  isDark: Boolean,
+  groupColor: Color?,
+  onSelect: () -> Unit,
+  onClose: () -> Unit,
+) {
+  val domain = tab.domain
+  val title =
+    tab.title.trim().ifBlank {
+      domain.ifBlank { if (tab.isPrivate) "Pestaña privada" else "Nueva pestaña" }
+    }
+  val accent = remember(domain, tab.isPrivate) {
+    if (tab.isPrivate) Color(0xFF8C6FE8) else tabAccentColor(domain)
+  }
+
+  Surface(
+    onClick = onSelect,
+    modifier =
+      Modifier.fillMaxWidth()
+        .veyraGlassSurface(
+          cornerRadius = 18.dp,
+          isDark = isDark,
+          tintColor = if (tab.isPrivate) Color(0xFF281F38) else Color.Unspecified,
+          focusedAccent = if (isActive) (groupColor ?: MaterialTheme.colorScheme.primary) else Color.Unspecified,
+          isFocused = isActive,
+        )
+        .testTag("tab_row_${tab.id.value}"),
+    shape = RoundedCornerShape(18.dp),
+    color = Color.Transparent,
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      if (tab.isPrivate) {
+        Surface(
+          modifier = Modifier.size(38.dp),
+          shape = RoundedCornerShape(12.dp),
+          color = Color(0xFF3E2F63),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.VisibilityOff, contentDescription = null, tint = Color(0xFFE7DCFF), modifier = Modifier.size(18.dp))
+          }
+        }
+      } else {
+        VeyraDomainBadge(label = domain.ifBlank { title }, accentColor = accent, size = 38.dp, cornerRadius = 12.dp)
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+          color = if (isDark) Color(0xFFF3EEFF) else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = domain.ifBlank { if (tab.isPrivate) "Privado" else "Veyra" },
+          style = MaterialTheme.typography.labelSmall,
+          color = if (isDark) Color(0xFFB4AAC6) else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (tab.isLoading) {
+        CircularProgressIndicator(strokeWidth = 2.dp, color = accent, modifier = Modifier.size(16.dp))
+      }
+      IconButton(onClick = onClose, modifier = Modifier.testTag("close_tab_row_${tab.id.value}")) {
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = "Cerrar pestaña",
+          tint = if (isDark) Color(0xFFDAD2E8) else MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
+  }
 }
 
 private fun tabAccentColor(domain: String): Color {

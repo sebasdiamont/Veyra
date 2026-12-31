@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -42,12 +45,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.local.SitePermissionRecordEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.DefaultPermissionPolicy
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraSectionHeader
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
+import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserPermissionKind
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
 import com.sebasdiamont.veyra.core.engine.TrackingProtectionMode
@@ -71,6 +82,11 @@ fun PrivacyScreen(
     TrackingProtectionMode.entries.firstOrNull { it.name == preferences.trackingProtectionMode }
       ?: TrackingProtectionMode.STANDARD
 
+  val isDark = VeyraTheme.extendedColors.isDark
+  val shieldColor =
+    if (activeTrackingMode == TrackingProtectionMode.OFF) MaterialTheme.colorScheme.outline
+    else MaterialTheme.colorScheme.tertiary
+
   VeyraAmbientBackground(modifier = modifier) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
       Column(
@@ -82,22 +98,100 @@ fun PrivacyScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("privacy_back_button")) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+          Surface(
+            shape = CircleShape,
+            color = Color.Transparent,
+            modifier =
+              Modifier.size(48.dp)
+                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+          ) {
+            IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("privacy_back_button")) {
+              Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+            }
           }
-          Text("Privacidad y seguridad", style = MaterialTheme.typography.titleLarge)
+          Text(
+            "Privacidad y seguridad",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+          )
         }
 
         Column(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+          // Privacy Shield Hero Card (Brave Shields-inspired overview)
+          Surface(
+            modifier =
+              Modifier.fillMaxWidth()
+                .veyraGlassSurface(
+                  cornerRadius = 24.dp,
+                  isDark = isDark,
+                  tintColor = shieldColor.copy(alpha = if (isDark) 0.14f else 0.08f),
+                ),
+            shape = RoundedCornerShape(24.dp),
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(18.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+              VeyraIconSquircle(
+                icon = Icons.Outlined.Shield,
+                tint = shieldColor,
+                size = 54.dp,
+                iconSize = 28.dp,
+                cornerRadius = 17.dp,
+              )
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "Escudo ${activeTrackingMode.label}",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text =
+                    if (activeTrackingMode == TrackingProtectionMode.OFF) {
+                      "La protección contra rastreadores está pausada."
+                    } else {
+                      "Aislamiento de cookies y bloqueo de rastreadores activo en GeckoView."
+                    },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  VeyraStatusPill(
+                    label =
+                      when {
+                        privateTabCount == 1 -> "1 privada"
+                        privateTabCount > 1 -> "$privateTabCount privadas"
+                        else -> "Modo estándar"
+                      },
+                    dotColor =
+                      if (privateTabCount > 0) MaterialTheme.colorScheme.primary
+                      else shieldColor,
+                  )
+                }
+              }
+            }
+          }
+
           // Private browsing card
-          PrivacySectionCard(title = "Navegación privada") {
+          PrivacySectionCard(
+            title = "Navegación privada",
+            icon = Icons.Outlined.VisibilityOff,
+            tint = MaterialTheme.colorScheme.primary,
+            isDark = isDark,
+          ) {
             Text(
               text = "Las pestañas privadas usan usePrivateMode(true) en GeckoView: no guardan historial, no añaden marcadores automáticos y se limpian al cerrarlas.",
               style = MaterialTheme.typography.bodySmall,
@@ -124,18 +218,17 @@ fun PrivacyScreen(
           }
 
           // Tracking protection (honestly labeled)
-          PrivacySectionCard(title = "Protección contra rastreadores") {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-              Text(
-                text = "Motor GeckoView Enhanced Tracking Protection. Bloquea rastreadores conocidos y aísla cookies; no equivale a un bloqueador completo de anuncios.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
+          PrivacySectionCard(
+            title = "Protección contra rastreadores",
+            icon = Icons.Outlined.Shield,
+            tint = shieldColor,
+            isDark = isDark,
+          ) {
+            Text(
+              text = "Motor GeckoView Enhanced Tracking Protection. Bloquea rastreadores conocidos y aísla cookies; no equivale a un bloqueador completo de anuncios.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -152,7 +245,12 @@ fun PrivacyScreen(
           }
 
           // Popups & global permission defaults
-          PrivacySectionCard(title = "Ventanas emergentes y permisos") {
+          PrivacySectionCard(
+            title = "Ventanas emergentes y permisos",
+            icon = Icons.Outlined.AdminPanelSettings,
+            tint = MaterialTheme.colorScheme.secondary,
+            isDark = isDark,
+          ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -172,7 +270,7 @@ fun PrivacyScreen(
                 modifier = Modifier.testTag("privacy_block_popups_switch"),
               )
             }
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             DefaultPermissionPolicyRow("Cámara", preferences.defaultCameraPolicy) { next ->
               onUpdatePreferences { it.copy(defaultCameraPolicy = next) }
             }
@@ -188,7 +286,12 @@ fun PrivacyScreen(
           }
 
           // Per-site permissions list
-          PrivacySectionCard(title = "Permisos por sitio (${sitePermissions.size})") {
+          PrivacySectionCard(
+            title = "Permisos por sitio (${sitePermissions.size})",
+            icon = Icons.Outlined.Public,
+            tint = MaterialTheme.colorScheme.tertiary,
+            isDark = isDark,
+          ) {
             if (sitePermissions.isEmpty()) {
               Text(
                 text = "Aún no has guardado permisos específicos para ningún sitio.",
@@ -224,6 +327,7 @@ fun PrivacyScreen(
           // Clear browsing data trigger
           Button(
             onClick = { showClearDialog = true },
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("privacy_clear_data_button"),
           ) {
             Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -249,19 +353,24 @@ fun PrivacyScreen(
 @Composable
 private fun PrivacySectionCard(
   title: String,
+  icon: ImageVector,
+  tint: Color,
+  isDark: Boolean,
   content: @Composable () -> Unit,
 ) {
   Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier =
+      Modifier.fillMaxWidth()
+        .veyraGlassSurface(cornerRadius = 22.dp, isDark = isDark),
+    shape = RoundedCornerShape(22.dp),
+    color = Color.Transparent,
+    contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text(title, style = MaterialTheme.typography.titleMedium)
+      VeyraSectionHeader(icon = icon, title = title, tint = tint)
       content()
     }
   }
