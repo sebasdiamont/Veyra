@@ -460,48 +460,124 @@ class FirebaseCloudSyncGateway(
     }
 
     /**
-     * Classifies [GetCredentialCancellationException] with safe Logcat diagnostics (no tokens or
-     * PII) so Play Services OAuth/SHA-1 rejections are not misreported as user cancellation.
+     * Classifies [GetCredentialCancellationException] without treating every Play Services status
+     * code 16 as a signing mismatch, preserving genuine user cancellations and exposing sanitized
+     * technical diagnostics (no tokens, emails, or account IDs).
      */
     fun classifyCredentialCancellation(e: GetCredentialCancellationException): IllegalStateException {
       val rawDetail =
-        e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
-          ?: e.message?.takeIf { it.isNotBlank() }
-      val normalized = rawDetail?.lowercase().orEmpty()
-      val looksLikeConfigOrShaMismatch =
+        e.errorMessage?.toString()?.trim()?.takeIf { it.isNotBlank() }
+          ?: e.message?.trim()?.takeIf { it.isNotBlank() }
+      val safeDetail = sanitizeCredentialDetail(rawDetail)
+      val normalized = safeDetail?.lowercase().orEmpty()
+
+      val looksLikeOAuthConfigError =
         normalized.contains("28444") ||
           normalized.contains("developer console") ||
           normalized.contains("not whitelisted") ||
           normalized.contains("caller not") ||
-          normalized.contains("sha") ||
           normalized.contains("12500") ||
           normalized.contains("sign_in_failed") ||
-          normalized.contains("reauth failed") ||
           normalized.contains("not authorized") ||
-          normalized.startsWith("16:") ||
-          normalized.contains("[16]") ||
-          normalized.startsWith("10:") ||
-          normalized.contains("[10]")
+          SHA_TOKEN_REGEX.containsMatchIn(normalized) ||
+          PLAY_DEVELOPER_ERROR_REGEX.containsMatchIn(normalized)
 
-      return if (looksLikeConfigOrShaMismatch) {
+      if (looksLikeOAuthConfigError) {
         Log.e(
           TAG,
-          "Google Sign-In rechazado por Play Services/OAuth (type=${e.type}, detail=$rawDetail).",
+          "Google Sign-In rechazado por configuración OAuth/Play Services (type=${e.type}, detail=$safeDetail).",
           e,
         )
-        IllegalStateException(
-          "Error de configuración de Google Sign-In: verifica la firma del APK (SHA-1/SHA-256) y el cliente OAuth en Firebase.",
+        return IllegalStateException(
+          "Error de configuración de Google Sign-In: verifica la firma del APK (SHA-1/SHA-256) y el cliente OAuth en Firebase. ($safeDetail)",
           e,
         )
-      } else {
+      }
+
+      val looksLikeTemporaryCooldown =
+        normalized.contains("temporarily blocked") ||
+          normalized.contains("too many canceled") ||
+          normalized.contains("too many cancelled") ||
+          normalized.contains("cooldown")
+
+      if (looksLikeTemporaryCooldown) {
         Log.w(
           TAG,
-          "Inicio de sesión con Google cancelado (type=${e.type}, detail=${rawDetail ?: "sin detalle"}).",
+          "Google Sign-In bloqueado temporalmente por Play Services (type=${e.type}, detail=$safeDetail).",
           e,
         )
-        IllegalStateException("Se canceló el inicio de sesión con Google.", e)
+        return IllegalStateException(
+          "Google Play Services bloqueó temporalmente el selector tras intentos cancelados recientes. Espera unos minutos e inténtalo de nuevo. ($safeDetail)",
+          e,
+        )
       }
+
+      val looksLikeAccountReauth =
+        normalized.contains("reauth failed") || normalized.contains("account reauth")
+
+      if (looksLikeAccountReauth) {
+        Log.w(
+          TAG,
+          "La cuenta de Google requiere reautenticación en el dispositivo (type=${e.type}, detail=$safeDetail).",
+          e,
+        )
+        return IllegalStateException(
+          "La cuenta de Google seleccionada requiere volver a autenticarse en este dispositivo antes de continuar. ($safeDetail)",
+          e,
+        )
+      }
+
+      val looksLikeUserCancellation =
+        safeDetail == null ||
+          normalized.contains("cancelled by the user") ||
+          normalized.contains("canceled by the user") ||
+          normalized.contains("user canceled") ||
+          normalized.contains("user cancelled") ||
+          normalized == "cancelled" ||
+          normalized == "canceled" ||
+          normalized == "16:" ||
+          normalized == "16: cancelled" ||
+          normalized == "16: canceled"
+
+      if (looksLikeUserCancellation) {
+        Log.w(
+          TAG,
+          "Inicio de sesión con Google cancelado por el usuario (type=${e.type}, detail=${safeDetail ?: "sin detalle"}).",
+          e,
+        )
+        return IllegalStateException("Se canceló el inicio de sesión con Google.", e)
+      }
+
+      Log.w(
+        TAG,
+        "Credential Manager detuvo el inicio de sesión (type=${e.type}, detail=$safeDetail).",
+        e,
+      )
+      return IllegalStateException(
+        "Google Play Services detuvo el inicio de sesión ($safeDetail).",
+        e,
+      )
     }
+
+    fun sanitizeCredentialDetail(detail: String?): String? {
+      if (detail.isNullOrBlank()) return null
+      val redacted =
+        detail
+          .replace(JWT_TOKEN_REGEX, "[token]")
+          .replace(EMAIL_REGEX, "[correo]")
+          .replace(LONG_OPAQUE_ID_REGEX, "[id]")
+          .replace(WHITESPACE_REGEX, " ")
+          .trim()
+      if (redacted.isBlank()) return null
+      return if (redacted.length > 160) "${redacted.take(157)}..." else redacted
+    }
+
+    private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+    private val JWT_TOKEN_REGEX = Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9._-]+")
+    private val LONG_OPAQUE_ID_REGEX = Regex("\\b[A-Za-z0-9_-]{28,}\\b")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val SHA_TOKEN_REGEX = Regex("\\bsha(?:-?(?:1|256))?\\b")
+    private val PLAY_DEVELOPER_ERROR_REGEX = Regex("(^|\\s|\\[)10(\\]|:)")
   }
 }
 

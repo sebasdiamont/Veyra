@@ -25,23 +25,21 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure debug signing keystore exists in CI
+      - name: Restore debug signing keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-              echo "Restored debug.keystore from debug.keystore.base64"
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+          if [ -f debug.keystore ]; then
+            echo "debug.keystore already exists in workspace."
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            if [ ! -s debug.keystore ]; then
+              rm -f debug.keystore
+              echo "::error::Decoded debug.keystore from debug.keystore.base64 is empty."
+              exit 1
             fi
+            echo "Restored debug.keystore from debug.keystore.base64."
+          else
+            echo "::error::Missing debug.keystore.base64 in repository root. Commit debug.keystore.base64 so CI signs the debug APK with the Firebase-registered SHA-1/SHA-256 certificate."
+            exit 1
           fi
 
       - name: Restore app/google-services.json from GitHub Secret
@@ -70,6 +68,43 @@ jobs:
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify final APK signing fingerprints
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
+            echo "::error::No debug APK found under app/build/outputs/apk/debug/."
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "${SDK_DIR}" ] || [ ! -d "${SDK_DIR}/build-tools" ]; then
+            echo "::error::Android SDK build-tools directory not found (ANDROID_SDK_ROOT/ANDROID_HOME missing)."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "${APKSIGNER}" ] || [ ! -x "${APKSIGNER}" ]; then
+            echo "::error::apksigner binary not found in ${SDK_DIR}/build-tools."
+            exit 1
+          fi
+
+          EXPECTED_SHA1="6aac73093a193dbd685dda0e453c034ffb6b4bdd"
+          EXPECTED_SHA256="d99a6b445c0f33596bc2ad3a095d982e1d3242d3f373a63869419e6dcf208fe9"
+
+          CERT_OUTPUT=$("${APKSIGNER}" verify --print-certs "${APK_PATH}")
+          ACTUAL_SHA1=$(printf '%s\n' "${CERT_OUTPUT}" | sed -n 's/.*certificate SHA-1 digest: \([0-9a-fA-F]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+          ACTUAL_SHA256=$(printf '%s\n' "${CERT_OUTPUT}" | sed -n 's/.*certificate SHA-256 digest: \([0-9a-fA-F]*\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+
+          echo "APK verified: ${APK_PATH}"
+          echo "APK SHA-1:   ${ACTUAL_SHA1}"
+          echo "APK SHA-256: ${ACTUAL_SHA256}"
+
+          if [ "${ACTUAL_SHA1}" != "${EXPECTED_SHA1}" ] || [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "::error::Final APK signing certificate does not match Firebase fingerprints (expected SHA-1=${EXPECTED_SHA1}, SHA-256=${EXPECTED_SHA256}; got SHA-1=${ACTUAL_SHA1}, SHA-256=${ACTUAL_SHA256})."
+            exit 1
+          fi
+          echo "Final APK SHA-1 and SHA-256 match Firebase configuration."
 
       - name: Upload Veyra Debug APK
         uses: actions/upload-artifact@v4
