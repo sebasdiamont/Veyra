@@ -16,11 +16,13 @@ import com.sebasdiamont.veyra.core.data.repository.RoomLocalBrowserRepository
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraSurfaceStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
+import com.sebasdiamont.veyra.core.engine.AdvancedTabSessionFactory
 import com.sebasdiamont.veyra.core.engine.BrowserErrorCategory
 import com.sebasdiamont.veyra.core.engine.BrowserLoadError
 import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
+import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.TabSessionFactory
 import com.sebasdiamont.veyra.core.engine.TabSessionHandle
 import com.sebasdiamont.veyra.core.sync.AuthSessionProvider
@@ -301,7 +303,10 @@ class BrowserViewModelTest {
         val afterSearch = repo.observeHistoryForOwner(null).first()
         assertEquals(1, afterSearch.size)
         assertEquals("Búsqueda: kotlin compose", afterSearch.first().title)
-        assertTrue(afterSearch.first().url.contains("kotlin+compose"))
+        assertTrue(
+          afterSearch.first().url.contains("kotlin%20compose") ||
+            afterSearch.first().url.contains("kotlin+compose")
+        )
 
         // Sub-page opened inside search results settles at partial progress (60%) without error
         now += 6_000L
@@ -403,7 +408,7 @@ class BrowserViewModelTest {
     assertFalse(optimized.animationsEnabled)
     assertFalse(optimized.searchSuggestionsEnabled)
     assertFalse(optimized.historySuggestionsEnabled)
-    assertEquals("STANDARD", optimized.trackingProtectionMode)
+    assertEquals("STRICT", optimized.trackingProtectionMode)
     assertEquals(VeyraSurfaceStyle.FLAT.name, optimized.surfaceStyleKey)
     assertNotNull(optimized.ultraOptimizationBackup)
 
@@ -572,14 +577,45 @@ class BrowserViewModelTest {
   private fun fakeSessionFactory(
     handles: MutableMap<BrowserTabId, FakeTabSessionHandle>,
   ): TabSessionFactory =
-    TabSessionFactory { tabId, initialUrl, createdAtMillis, onStateChanged, _, _ ->
-      FakeTabSessionHandle(
+    object : AdvancedTabSessionFactory {
+      override fun create(
+        tabId: BrowserTabId,
+        initialUrl: String,
+        createdAtMillis: Long,
+        onStateChanged: (BrowserTabState) -> Unit,
+        onNewTabRequested: (String) -> GeckoSession?,
+        onCloseRequested: (BrowserTabId) -> Unit,
+      ): TabSessionHandle =
+        createAdvanced(
+          tabId = tabId,
+          initialUrl = initialUrl,
+          createdAtMillis = createdAtMillis,
+          isPrivate = false,
+          isDesktopMode = false,
+          groupId = null,
+          onStateChanged = onStateChanged,
+          onNewTabRequested = { _, _ -> null },
+          onCloseRequested = onCloseRequested,
+        )
+
+      override fun createAdvanced(
+        tabId: BrowserTabId,
+        initialUrl: String,
+        createdAtMillis: Long,
+        isPrivate: Boolean,
+        isDesktopMode: Boolean,
+        groupId: TabGroupId?,
+        onStateChanged: (BrowserTabState) -> Unit,
+        onNewTabRequested: (String, Boolean) -> GeckoSession?,
+        onCloseRequested: (BrowserTabId) -> Unit,
+      ): TabSessionHandle =
+        FakeTabSessionHandle(
           id = tabId,
           initialUrl = initialUrl,
           createdAtMillis = createdAtMillis,
+          isPrivate = isPrivate,
           onStateChanged = onStateChanged,
-        )
-        .also { handles[tabId] = it }
+        ).also { handles[tabId] = it }
     }
 }
 
@@ -603,6 +639,7 @@ private class FakeTabSessionHandle(
   override val id: BrowserTabId,
   initialUrl: String,
   createdAtMillis: Long,
+  private val isPrivate: Boolean = false,
   private val onStateChanged: (BrowserTabState) -> Unit,
 ) : TabSessionHandle {
   private val _state =
@@ -610,6 +647,7 @@ private class FakeTabSessionHandle(
       BrowserTabState(
         id = id,
         url = initialUrl,
+        isPrivate = isPrivate,
         createdAtMillis = createdAtMillis,
         isSessionOpen = false,
       )

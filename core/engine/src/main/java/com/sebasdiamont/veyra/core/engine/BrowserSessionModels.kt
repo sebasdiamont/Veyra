@@ -213,6 +213,7 @@ data class BrowserTabState(
   val isReaderModeActive: Boolean = false,
   val blockedTrackersCount: Int = 0,
   val openerTabId: BrowserTabId? = null,
+  val navigationId: Long = 0L,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val lastActiveAtMillis: Long = createdAtMillis,
 ) {
@@ -407,6 +408,9 @@ interface TabSessionHandle {
 
   /** Lazily serializes the current session state only when persisting or restoring a closed tab. */
   fun flushSessionState(): String? = state.value.serializedSessionState
+
+  /** Releases native GeckoSession when backgrounded to free memory while preserving state. */
+  fun hibernate() = Unit
 
   fun asGeckoSessionOrNull(): GeckoSession?
 }

@@ -93,6 +93,7 @@ class GeckoTabSessionController(
   private var latestSessionState: SessionState? = null
   private var pendingActive: Boolean = false
   private var pendingPriorityHigh: Boolean = false
+  private var navigationIdCounter: Long = 1L
   private var blockedTrackerCount: Int = 0
   private var lastEmittedBlockedCount: Int = 0
   private var lastBlockedEmitMillis: Long = 0L
@@ -114,6 +115,7 @@ class GeckoTabSessionController(
             blockedTrackerCount = 0
             lastEmittedBlockedCount = 0
             lastBlockedEmitMillis = 0L
+            navigationIdCounter += 1L
           }
           val shouldClearError =
             current.error != null &&
@@ -141,10 +143,13 @@ class GeckoTabSessionController(
             }
           current.copy(
             url = nextUrl.ifEmpty { current.url },
+            isLoading = false,
+            progress = 100,
             error = if (shouldClearError) null else current.error,
             blockedTrackersCount = if (changed) 0 else current.blockedTrackersCount,
             isReaderModeActive = if (changed) false else current.isReaderModeActive,
             translation = nextTranslation,
+            navigationId = if (changed) navigationIdCounter else current.navigationId,
           )
         }
       }
@@ -214,12 +219,14 @@ class GeckoTabSessionController(
     object : ProgressDelegate {
       override fun onPageStart(session: GeckoSession, url: String) {
         if (closed) return
+        navigationIdCounter += 1L
         updateState { current ->
           current.copy(
             url = url.trim().ifEmpty { current.url },
             isLoading = true,
             progress = current.progress.coerceAtLeast(5).coerceAtMost(95),
             error = null,
+            navigationId = navigationIdCounter,
           )
         }
       }

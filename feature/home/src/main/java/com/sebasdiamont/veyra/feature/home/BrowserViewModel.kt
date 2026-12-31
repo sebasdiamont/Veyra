@@ -1420,6 +1420,7 @@ class BrowserViewModel(
     snapshot.tabs.forEach { tab ->
       if (tab.isPrivate) return@forEach
 
+      val hadBeenLoading = wasTabLoading[tab.id] == true
       wasTabLoading[tab.id] = tab.isLoading
 
       if (tab.isLoading || tab.error != null) return@forEach
@@ -1427,10 +1428,10 @@ class BrowserViewModel(
       if (!isBookmarkableUrl(url)) return@forEach
 
       val previousMemo = lastRecordedVisitByTab[tab.id]
+      val isSameUrl = previousMemo != null && previousMemo.url == url
+      if (isSameUrl && !hadBeenLoading) return@forEach
       val isImmediateDuplicate =
-        previousMemo != null &&
-          previousMemo.url == url &&
-          (now - previousMemo.recordedAtMillis) < redirectDedupWindowMillis
+        isSameUrl && (now - previousMemo.recordedAtMillis) < redirectDedupWindowMillis
 
       if (isImmediateDuplicate) return@forEach
 
