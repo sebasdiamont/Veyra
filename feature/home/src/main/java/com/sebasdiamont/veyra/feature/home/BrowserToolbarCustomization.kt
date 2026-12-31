@@ -105,9 +105,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,6 +192,9 @@ data class ActiveToolbarDrag(
   val pointerRootPosition: Offset,
 )
 
+/** Plain non-snapshot holder so `onGloballyPositioned` never triggers recompositions on scroll. */
+private class OffsetRef(var value: Offset = Offset.Zero)
+
 /**
  * Shared state controller for WYSIWYG drag-and-drop and the two-tap -> X deletion rule across
  * Top Bar, Bottom Bar, Shortcuts Palette, and Three-Dots Menu.
@@ -203,15 +206,21 @@ class BrowserEditModeState {
   var selectedKey by mutableStateOf<String?>(null)
   var armedDeleteKey by mutableStateOf<String?>(null)
   var activeDrag by mutableStateOf<ActiveToolbarDrag?>(null)
+  var hoveredZone by mutableStateOf<ToolbarZone?>(null)
+    private set
+  var hoveredInsertIndex by mutableStateOf<Int?>(null)
+    private set
   var editHint by mutableStateOf(
     "Arrastra elementos o el buscador arriba/abajo. Toca 2 veces un icono para quitarlo."
   )
 
-  var topBarBounds by mutableStateOf<Rect?>(null)
-  var bottomBarBounds by mutableStateOf<Rect?>(null)
-  var menuDropBounds by mutableStateOf<Rect?>(null)
-  val topItemBounds = mutableStateMapOf<BrowserShortcutId, Rect>()
-  val bottomItemBounds = mutableStateMapOf<BrowserShortcutId, Rect>()
+  // Hit-test rectangles stored outside Compose snapshot state so scroll/layout passes never
+  // invalidate or recompose toolbar or palette trees.
+  var topBarBounds: Rect? = null
+  var bottomBarBounds: Rect? = null
+  var menuDropBounds: Rect? = null
+  val topItemBounds = HashMap<BrowserShortcutId, Rect>()
+  val bottomItemBounds = HashMap<BrowserShortcutId, Rect>()
 
   fun keyFor(zone: ToolbarZone, item: BrowserShortcutId): String = "${zone.name}:${item.name}"
 
@@ -236,21 +245,69 @@ class BrowserEditModeState {
     }
     when {
       armedDeleteKey == key -> {
-        // Already showing X; keep armed until X or elsewhere is tapped
         editHint = "Toca la ✕ sobre ${item.shortLabel} para eliminarlo."
       }
       selectedKey == key -> {
-        // 2nd tap -> reveal X badge!
         armedDeleteKey = key
         editHint = "Toca la ✕ sobre ${item.shortLabel} para quitarlo."
       }
       else -> {
-        // 1st tap -> select item
         selectedKey = key
         armedDeleteKey = null
         editHint = "Toca otra vez ${item.shortLabel} para mostrar la ✕ y eliminarlo."
       }
     }
+  }
+
+  fun startDrag(
+    item: BrowserShortcutId,
+    sourceZone: ToolbarZone?,
+    startRootPosition: Offset,
+    topItems: List<BrowserShortcutId>,
+    bottomItems: List<BrowserShortcutId>,
+  ) {
+    activeDrag = ActiveToolbarDrag(item, sourceZone, startRootPosition)
+    syncHoverState(startRootPosition, topItems, bottomItems)
+  }
+
+  fun updateDragBy(
+    dragAmount: Offset,
+    topItems: List<BrowserShortcutId>,
+    bottomItems: List<BrowserShortcutId>,
+  ) {
+    val prev = activeDrag ?: return
+    val nextPos = prev.pointerRootPosition + dragAmount
+    activeDrag = prev.copy(pointerRootPosition = nextPos)
+    syncHoverState(nextPos, topItems, bottomItems)
+  }
+
+  fun clearDrag() {
+    activeDrag = null
+    if (hoveredZone != null) hoveredZone = null
+    if (hoveredInsertIndex != null) hoveredInsertIndex = null
+  }
+
+  private fun syncHoverState(
+    pos: Offset,
+    topItems: List<BrowserShortcutId>,
+    bottomItems: List<BrowserShortcutId>,
+  ) {
+    val nextZone =
+      when {
+        topBarBounds?.contains(pos) == true -> ToolbarZone.TOP
+        bottomBarBounds?.contains(pos) == true -> ToolbarZone.BOTTOM
+        menuDropBounds?.contains(pos) == true -> ToolbarZone.MENU
+        else -> null
+      }
+    val nextIdx =
+      when (nextZone) {
+        ToolbarZone.TOP -> computeInsertionIndexFor(pos, ToolbarZone.TOP, topItems)
+        ToolbarZone.BOTTOM -> computeInsertionIndexFor(pos, ToolbarZone.BOTTOM, bottomItems)
+        ToolbarZone.MENU -> null
+        null -> null
+      }
+    if (hoveredZone != nextZone) hoveredZone = nextZone
+    if (hoveredInsertIndex != nextIdx) hoveredInsertIndex = nextIdx
   }
 
   fun currentHoveredZone(): ToolbarZone? {
@@ -266,22 +323,26 @@ class BrowserEditModeState {
   fun computeInsertionIndex(zone: ToolbarZone, items: List<BrowserShortcutId>): Int? {
     val pos = activeDrag?.pointerRootPosition ?: return null
     if (currentHoveredZone() != zone) return null
+    return computeInsertionIndexFor(pos, zone, items)
+  }
+
+  private fun computeInsertionIndexFor(
+    pos: Offset,
+    zone: ToolbarZone,
+    items: List<BrowserShortcutId>,
+  ): Int {
     if (zone == ToolbarZone.MENU) return items.size
     val boundsMap = if (zone == ToolbarZone.TOP) topItemBounds else bottomItemBounds
-    var insertAt = items.size
-    for ((idx, entry) in items.withIndex()) {
-      val rect = boundsMap[entry] ?: continue
-      if (pos.x < rect.center.x) {
-        insertAt = idx
-        break
-      }
+    for (idx in items.indices) {
+      val rect = boundsMap[items[idx]] ?: continue
+      if (pos.x < rect.center.x) return idx
     }
-    return insertAt
+    return items.size
   }
 
   fun exitEditMode() {
     isEditMode = false
-    activeDrag = null
+    clearDrag()
     clearSelection()
   }
 }
@@ -577,11 +638,14 @@ fun EditableToolbarSlot(
   content: @Composable () -> Unit,
 ) {
   val haptics = LocalHapticFeedback.current
-  val key = editState.keyFor(zone, item)
+  val key = remember(zone, item) { editState.keyFor(zone, item) }
   val isSelected = editState.selectedKey == key
   val isArmedDelete = editState.armedDeleteKey == key
-  val isBeingDragged = editState.activeDrag?.item == item && editState.activeDrag?.sourceZone == zone
-  var slotTopLeftRoot by remember { mutableStateOf(Offset.Zero) }
+  val isBeingDragged = editState.activeDrag?.let { it.item == item && it.sourceZone == zone } == true
+  val slotTopLeftRef = remember { OffsetRef() }
+  val latestTopItems by rememberUpdatedState(topItems)
+  val latestBottomItems by rememberUpdatedState(bottomItems)
+  val latestOnMoveDrop by rememberUpdatedState(onMoveDrop)
 
   val scale by animateFloatAsState(
     targetValue = if (isBeingDragged) 0.85f else if (isSelected) 1.04f else 1f,
@@ -599,7 +663,7 @@ fun EditableToolbarSlot(
         }
         .onGloballyPositioned { coords ->
           val rect = coords.boundsInRoot()
-          slotTopLeftRoot = rect.topLeft
+          slotTopLeftRef.value = rect.topLeft
           if (zone == ToolbarZone.TOP) editState.topItemBounds[item] = rect
           else if (zone == ToolbarZone.BOTTOM) editState.bottomItemBounds[item] = rect
         }
@@ -614,23 +678,26 @@ fun EditableToolbarSlot(
             },
           shape = RoundedCornerShape(14.dp),
         )
-        .pointerInput(item, zone, topItems, bottomItems) {
+        .pointerInput(item, zone) {
           detectDragGestures(
             onDragStart = { localOffset ->
               haptics.performHapticFeedback(HapticFeedbackType.LongPress)
               editState.clearSelection()
-              editState.activeDrag =
-                ActiveToolbarDrag(
-                  item = item,
-                  sourceZone = zone,
-                  pointerRootPosition = slotTopLeftRoot + localOffset,
-                )
+              editState.startDrag(
+                item = item,
+                sourceZone = zone,
+                startRootPosition = slotTopLeftRef.value + localOffset,
+                topItems = latestTopItems,
+                bottomItems = latestBottomItems,
+              )
             },
             onDrag = { change, dragAmount ->
               change.consume()
-              val prev = editState.activeDrag ?: return@detectDragGestures
-              editState.activeDrag =
-                prev.copy(pointerRootPosition = prev.pointerRootPosition + dragAmount)
+              editState.updateDragBy(
+                dragAmount = dragAmount,
+                topItems = latestTopItems,
+                bottomItems = latestBottomItems,
+              )
             },
             onDragEnd = {
               val currentDrag = editState.activeDrag
@@ -638,17 +705,17 @@ fun EditableToolbarSlot(
               if (currentDrag != null && destZone != null) {
                 val destList =
                   when (destZone) {
-                    ToolbarZone.TOP -> topItems
-                    ToolbarZone.BOTTOM -> bottomItems
+                    ToolbarZone.TOP -> latestTopItems
+                    ToolbarZone.BOTTOM -> latestBottomItems
                     ToolbarZone.MENU -> emptyList()
                   }
                 val insertIdx = editState.computeInsertionIndex(destZone, destList)
-                onMoveDrop(item, zone, destZone, insertIdx)
+                latestOnMoveDrop(item, zone, destZone, insertIdx)
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
               }
-              editState.activeDrag = null
+              editState.clearDrag()
             },
-            onDragCancel = { editState.activeDrag = null },
+            onDragCancel = { editState.clearDrag() },
           )
         }
         .clickable {
@@ -717,14 +784,51 @@ fun BrowserEditModeCenterWorkspace(
     remember {
       BrowserShortcutId.entries.filter { !it.isStructural }
     }
-  val hoveredZone = editState.currentHoveredZone()
+  val shortcutBadges =
+    remember(preferences.topBarItems, preferences.bottomBarItems, preferences.menuItems) {
+      val topSet = preferences.topBarItems.toHashSet()
+      val bottomSet = preferences.bottomBarItems.toHashSet()
+      val menuSet = preferences.menuItems.toHashSet()
+      HashMap<BrowserShortcutId, String>(allShortcuts.size).apply {
+        for (shortcut in allShortcuts) {
+          val inTop = shortcut in topSet
+          val inBottom = shortcut in bottomSet
+          val inMenu = shortcut in menuSet
+          put(
+            shortcut,
+            buildString {
+              if (inTop) append("Arr")
+              if (inBottom) {
+                if (isNotEmpty()) append('·')
+                append("Abj")
+              }
+              if (inMenu) {
+                if (isNotEmpty()) append('·')
+                append('⋮')
+              }
+            },
+          )
+        }
+      }
+    }
+  val availableToAddInMenu =
+    remember(preferences.menuItems) {
+      val menuSet = preferences.menuItems.toHashSet()
+      BrowserShortcutId.entries.filter { it.allowsMenu && it !in menuSet }
+    }
+  val latestTopItems by rememberUpdatedState(preferences.topBarItems)
+  val latestBottomItems by rememberUpdatedState(preferences.bottomBarItems)
+  val latestMenuItems by rememberUpdatedState(preferences.menuItems)
+  val latestOnAddShortcut by rememberUpdatedState(onAddShortcut)
+  val latestOnMoveItem by rememberUpdatedState(onMoveItem)
 
   Box(
     modifier =
       modifier
         .fillMaxSize()
-        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
-        .pointerInput(Unit) {
+        // Opaque background avoids alpha-compositing over the hidden GeckoView layer each frame.
+        .background(MaterialTheme.colorScheme.background)
+        .pointerInput(editState) {
           detectTapGestures { editState.clearSelection() }
         }
         .testTag("edit_mode_workspace"),
@@ -792,25 +896,16 @@ fun BrowserEditModeCenterWorkspace(
           label = { Text("Accesos (${allShortcuts.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
           modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("edit_tab_shortcuts"),
         )
-        FilterChip(
+        MenuDropTargetTabChip(
           selected = activePanelTab == 1,
+          menuCount = preferences.menuItems.size,
+          editState = editState,
           onClick = { activePanelTab = 1 },
-          label = { Text("Menú ⋮ (${preferences.menuItems.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-          modifier =
-            Modifier.weight(1f)
-              .heightIn(min = 48.dp)
-              .onGloballyPositioned { coords -> editState.menuDropBounds = coords.boundsInRoot() }
-              .border(
-                width = if (hoveredZone == ToolbarZone.MENU) 2.dp else 0.dp,
-                color = if (hoveredZone == ToolbarZone.MENU) MaterialTheme.colorScheme.primary else Color.Transparent,
-                shape = RoundedCornerShape(10.dp),
-              )
-              .testTag("edit_tab_menu_editor"),
+          modifier = Modifier.weight(1f),
         )
       }
 
       if (activePanelTab == 0) {
-        // Huge scrollable grid of all shortcuts with full-span hint & quick placement header
         LazyVerticalGrid(
           columns = GridCells.Fixed(3),
           modifier = Modifier.weight(1f).fillMaxWidth().testTag("edit_shortcuts_grid"),
@@ -818,117 +913,32 @@ fun BrowserEditModeCenterWorkspace(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           contentPadding = PaddingValues(bottom = 12.dp),
         ) {
-          item(span = { GridItemSpan(maxLineSpan) }, key = "edit_hint_banner") {
-            Surface(
-              shape = RoundedCornerShape(12.dp),
-              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = editState.editHint,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-              )
-            }
+          item(
+            span = { GridItemSpan(maxLineSpan) },
+            key = "edit_hint_banner",
+            contentType = "hint_banner",
+          ) {
+            EditHintBanner(editState = editState)
           }
 
-          items(items = allShortcuts, key = { it.name }) { item ->
-            val inTop = item in preferences.topBarItems
-            val inBottom = item in preferences.bottomBarItems
-            val inMenu = item in preferences.menuItems
-            var tileTopLeft by remember { mutableStateOf(Offset.Zero) }
-            val isPicked = selectedShortcutToPlace == item
-
-            Surface(
-              modifier =
-                Modifier.fillMaxWidth()
-                  .heightIn(min = 86.dp)
-                  .onGloballyPositioned { tileTopLeft = it.boundsInRoot().topLeft }
-                  .veyraMinimalSurface(
-                    cornerRadius = 16.dp,
-                    focusedAccent = MaterialTheme.colorScheme.primary,
-                    isFocused = isPicked,
-                  )
-                  .pointerInput(item, preferences.topBarItems, preferences.bottomBarItems) {
-                    detectDragGesturesAfterLongPress(
-                      onDragStart = { localOffset ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectedShortcutToPlace = null
-                        editState.activeDrag =
-                          ActiveToolbarDrag(
-                            item = item,
-                            sourceZone = null,
-                            pointerRootPosition = tileTopLeft + localOffset,
-                          )
-                      },
-                      onDrag = { change, dragAmount ->
-                        change.consume()
-                        val prev = editState.activeDrag ?: return@detectDragGesturesAfterLongPress
-                        editState.activeDrag =
-                          prev.copy(pointerRootPosition = prev.pointerRootPosition + dragAmount)
-                      },
-                      onDragEnd = {
-                        val destZone = editState.currentHoveredZone()
-                        if (destZone != null) {
-                          val destList =
-                            when (destZone) {
-                              ToolbarZone.TOP -> preferences.topBarItems
-                              ToolbarZone.BOTTOM -> preferences.bottomBarItems
-                              ToolbarZone.MENU -> preferences.menuItems
-                            }
-                          val idx = editState.computeInsertionIndex(destZone, destList)
-                          onAddShortcut(item, destZone, idx)
-                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        editState.activeDrag = null
-                      },
-                      onDragCancel = { editState.activeDrag = null },
-                    )
-                  }
-                  .clickable {
-                    selectedShortcutToPlace = if (isPicked) null else item
-                  }
-                  .testTag("palette_shortcut_${item.name.lowercase()}"),
-              shape = RoundedCornerShape(16.dp),
-              color = Color.Transparent,
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-              ) {
-                VeyraIconSquircle(
-                  icon = item.iconVector(),
-                  tint = MaterialTheme.colorScheme.primary,
-                  size = 34.dp,
-                  iconSize = 18.dp,
-                  cornerRadius = 11.dp,
-                )
-                Text(
-                  text = item.shortLabel,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Medium,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  textAlign = TextAlign.Center,
-                )
-                val badge =
-                  buildList {
-                    if (inTop) add("Arr")
-                    if (inBottom) add("Abj")
-                    if (inMenu) add("⋮")
-                  }.joinToString("·")
-                Text(
-                  text = badge.ifBlank { "Disponible" },
-                  style = MaterialTheme.typography.labelSmall,
-                  color =
-                    if (badge.isNotBlank()) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                )
-              }
-            }
+          items(
+            items = allShortcuts,
+            key = { it.name },
+            contentType = { "shortcut_tile" },
+          ) { item ->
+            ShortcutPaletteTile(
+              item = item,
+              badge = shortcutBadges[item].orEmpty(),
+              isPicked = selectedShortcutToPlace == item,
+              editState = editState,
+              topItemsProvider = { latestTopItems },
+              bottomItemsProvider = { latestBottomItems },
+              menuItemsProvider = { latestMenuItems },
+              onTap = { selectedShortcutToPlace = if (selectedShortcutToPlace == item) null else item },
+              onDragStartClearPick = { selectedShortcutToPlace = null },
+              onDropToZone = { destZone, idx -> latestOnAddShortcut(item, destZone, idx) },
+              haptics = haptics,
+            )
           }
         }
 
@@ -983,6 +993,7 @@ fun BrowserEditModeCenterWorkspace(
         }
       } else {
         // 3-Dots Menu Editor: Reorder with arrows/drag + 2-tap -> X remove + move to bars
+        val menuCount = preferences.menuItems.size
         LazyColumn(
           modifier = Modifier.weight(1f).fillMaxWidth().testTag("edit_menu_order_list"),
           verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -991,161 +1002,25 @@ fun BrowserEditModeCenterWorkspace(
           itemsIndexed(
             items = preferences.menuItems,
             key = { _, item -> item.name },
+            contentType = { _, _ -> "menu_row" },
           ) { index, item ->
-            val key = editState.keyFor(ToolbarZone.MENU, item)
-            val isSelected = editState.selectedKey == key
-            val isArmedDelete = editState.armedDeleteKey == key
-            var rowTopLeft by remember { mutableStateOf(Offset.Zero) }
-
-            Box(
-              modifier =
-                Modifier.fillMaxWidth()
-                  .onGloballyPositioned { rowTopLeft = it.boundsInRoot().topLeft },
-            ) {
-              Surface(
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .veyraMinimalSurface(
-                      cornerRadius = 16.dp,
-                      focusedAccent =
-                        if (isArmedDelete) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary,
-                      isFocused = isSelected || isArmedDelete,
-                    )
-                    .pointerInput(item, preferences.menuItems) {
-                      detectDragGesturesAfterLongPress(
-                        onDragStart = { localOffset ->
-                          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                          editState.clearSelection()
-                          editState.activeDrag =
-                            ActiveToolbarDrag(
-                              item = item,
-                              sourceZone = ToolbarZone.MENU,
-                              pointerRootPosition = rowTopLeft + localOffset,
-                            )
-                        },
-                        onDrag = { change, dragAmount ->
-                          change.consume()
-                          val prev = editState.activeDrag ?: return@detectDragGesturesAfterLongPress
-                          editState.activeDrag =
-                            prev.copy(pointerRootPosition = prev.pointerRootPosition + dragAmount)
-                        },
-                        onDragEnd = {
-                          val destZone = editState.currentHoveredZone()
-                          if (destZone == ToolbarZone.TOP || destZone == ToolbarZone.BOTTOM) {
-                            val destList =
-                              if (destZone == ToolbarZone.TOP) preferences.topBarItems
-                              else preferences.bottomBarItems
-                            val idx = editState.computeInsertionIndex(destZone, destList)
-                            onMoveItem(item, ToolbarZone.MENU, destZone, idx)
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                          }
-                          editState.activeDrag = null
-                        },
-                        onDragCancel = { editState.activeDrag = null },
-                      )
-                    }
-                    .clickable {
-                      haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      editState.onItemTapped(ToolbarZone.MENU, item)
-                    }
-                    .testTag("editable_menu_item_${item.name.lowercase()}"),
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Transparent,
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.DragHandle,
-                    contentDescription = "Reordenar o arrastrar a una barra",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Icon(
-                    imageVector = item.iconVector(),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Text(
-                    text = item.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  if (item.isEssentialInMenu) {
-                    Surface(
-                      shape = CircleShape,
-                      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                    ) {
-                      Text(
-                        text = "Esencial",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                      )
-                    }
-                  }
-                  IconButton(
-                    onClick = { if (index > 0) onReorderMenu(index, index - 1) },
-                    enabled = index > 0,
-                    modifier = Modifier.testTag("menu_move_up_${item.name.lowercase()}"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.ArrowUpward,
-                      contentDescription = "Subir en el menú",
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                  IconButton(
-                    onClick = {
-                      if (index < preferences.menuItems.lastIndex) onReorderMenu(index, index + 1)
-                    },
-                    enabled = index < preferences.menuItems.lastIndex,
-                    modifier = Modifier.testTag("menu_move_down_${item.name.lowercase()}"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.ArrowDownward,
-                      contentDescription = "Bajar en el menú",
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                }
-              }
-
-              // Two-tap revealed X badge on non-essential menu row
-              if (isArmedDelete && !item.isEssentialInMenu) {
-                Surface(
-                  onClick = {
-                    editState.clearSelection()
-                    onRemoveItem(item, ToolbarZone.MENU)
-                  },
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.error,
-                  contentColor = Color.White,
-                  shadowElevation = 4.dp,
-                  modifier =
-                    Modifier.align(Alignment.TopEnd)
-                      .padding(2.dp)
-                      .size(24.dp)
-                      .testTag("delete_badge_menu_${item.name.lowercase()}"),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Quitar del menú", modifier = Modifier.size(14.dp))
-                  }
-                }
-              }
-            }
+            MenuEditorRow(
+              item = item,
+              index = index,
+              totalCount = menuCount,
+              editState = editState,
+              topItemsProvider = { latestTopItems },
+              bottomItemsProvider = { latestBottomItems },
+              onMoveToBar = { destZone, idx -> latestOnMoveItem(item, ToolbarZone.MENU, destZone, idx) },
+              onRemoveItem = { onRemoveItem(item, ToolbarZone.MENU) },
+              onMoveUp = { if (index > 0) onReorderMenu(index, index - 1) },
+              onMoveDown = { if (index < menuCount - 1) onReorderMenu(index, index + 1) },
+              haptics = haptics,
+            )
           }
 
-          val availableToAddInMenu =
-            BrowserShortcutId.entries.filter { it.allowsMenu && it !in preferences.menuItems }
           if (availableToAddInMenu.isNotEmpty()) {
-            item(key = "menu_add_section_header") {
+            item(key = "menu_add_section_header", contentType = "menu_add_header") {
               Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp)) {
                 HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
                 Text(
@@ -1159,48 +1034,15 @@ fun BrowserEditModeCenterWorkspace(
             itemsIndexed(
               items = availableToAddInMenu,
               key = { _, shortcut -> "add_menu_${shortcut.name}" },
+              contentType = { _, _ -> "menu_add_row" },
             ) { _, shortcut ->
-              Surface(
-                onClick = {
+              MenuAddShortcutRow(
+                shortcut = shortcut,
+                onAdd = {
                   haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   onAddShortcut(shortcut, ToolbarZone.MENU, null)
                 },
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Transparent,
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .veyraMinimalSurface(cornerRadius = 16.dp)
-                    .testTag("menu_add_item_${shortcut.name.lowercase()}"),
-              ) {
-                Row(
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .heightIn(min = 48.dp)
-                      .padding(horizontal = 12.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Icon(
-                    imageVector = shortcut.iconVector(),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Text(
-                    text = shortcut.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Agregar ${shortcut.label} al menú",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                  )
-                }
-              }
+              )
             }
           }
         }
@@ -1239,10 +1081,415 @@ fun BrowserEditModeCenterWorkspace(
   }
 }
 
+@Composable
+private fun MenuDropTargetTabChip(
+  selected: Boolean,
+  menuCount: Int,
+  editState: BrowserEditModeState,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val isHovered = editState.hoveredZone == ToolbarZone.MENU
+  FilterChip(
+    selected = selected,
+    onClick = onClick,
+    label = { Text("Menú ⋮ ($menuCount)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    modifier =
+      modifier
+        .heightIn(min = 48.dp)
+        .onGloballyPositioned { coords -> editState.menuDropBounds = coords.boundsInRoot() }
+        .border(
+          width = if (isHovered) 2.dp else 0.dp,
+          color = if (isHovered) MaterialTheme.colorScheme.primary else Color.Transparent,
+          shape = RoundedCornerShape(10.dp),
+        )
+        .testTag("edit_tab_menu_editor"),
+  )
+}
+
+@Composable
+private fun EditHintBanner(editState: BrowserEditModeState) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Text(
+      text = editState.editHint,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+    )
+  }
+}
+
+@Composable
+private fun ShortcutPaletteTile(
+  item: BrowserShortcutId,
+  badge: String,
+  isPicked: Boolean,
+  editState: BrowserEditModeState,
+  topItemsProvider: () -> List<BrowserShortcutId>,
+  bottomItemsProvider: () -> List<BrowserShortcutId>,
+  menuItemsProvider: () -> List<BrowserShortcutId>,
+  onTap: () -> Unit,
+  onDragStartClearPick: () -> Unit,
+  onDropToZone: (ToolbarZone, Int?) -> Unit,
+  haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
+) {
+  val tileTopLeftRef = remember { OffsetRef() }
+  val icon = remember(item) { item.iconVector() }
+  val tag = remember(item) { "palette_shortcut_${item.name.lowercase()}" }
+  val latestOnDrop by rememberUpdatedState(onDropToZone)
+
+  Surface(
+    modifier =
+      Modifier.fillMaxWidth()
+        .heightIn(min = 86.dp)
+        .onGloballyPositioned { tileTopLeftRef.value = it.boundsInRoot().topLeft }
+        .veyraMinimalSurface(
+          cornerRadius = 16.dp,
+          focusedAccent = MaterialTheme.colorScheme.primary,
+          isFocused = isPicked,
+        )
+        .pointerInput(item) {
+          detectDragGesturesAfterLongPress(
+            onDragStart = { localOffset ->
+              haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+              onDragStartClearPick()
+              editState.startDrag(
+                item = item,
+                sourceZone = null,
+                startRootPosition = tileTopLeftRef.value + localOffset,
+                topItems = topItemsProvider(),
+                bottomItems = bottomItemsProvider(),
+              )
+            },
+            onDrag = { change, dragAmount ->
+              change.consume()
+              editState.updateDragBy(
+                dragAmount = dragAmount,
+                topItems = topItemsProvider(),
+                bottomItems = bottomItemsProvider(),
+              )
+            },
+            onDragEnd = {
+              val destZone = editState.currentHoveredZone()
+              if (destZone != null) {
+                val destList =
+                  when (destZone) {
+                    ToolbarZone.TOP -> topItemsProvider()
+                    ToolbarZone.BOTTOM -> bottomItemsProvider()
+                    ToolbarZone.MENU -> menuItemsProvider()
+                  }
+                val idx = editState.computeInsertionIndex(destZone, destList)
+                latestOnDrop(destZone, idx)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              }
+              editState.clearDrag()
+            },
+            onDragCancel = { editState.clearDrag() },
+          )
+        }
+        .clickable(onClick = onTap)
+        .testTag(tag),
+    shape = RoundedCornerShape(16.dp),
+    color = Color.Transparent,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      VeyraIconSquircle(
+        icon = icon,
+        tint = MaterialTheme.colorScheme.primary,
+        size = 34.dp,
+        iconSize = 18.dp,
+        cornerRadius = 11.dp,
+      )
+      Text(
+        text = item.shortLabel,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+      )
+      Text(
+        text = badge.ifBlank { "Disponible" },
+        style = MaterialTheme.typography.labelSmall,
+        color =
+          if (badge.isNotBlank()) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+      )
+    }
+  }
+}
+
+@Composable
+private fun MenuEditorRow(
+  item: BrowserShortcutId,
+  index: Int,
+  totalCount: Int,
+  editState: BrowserEditModeState,
+  topItemsProvider: () -> List<BrowserShortcutId>,
+  bottomItemsProvider: () -> List<BrowserShortcutId>,
+  onMoveToBar: (ToolbarZone, Int?) -> Unit,
+  onRemoveItem: () -> Unit,
+  onMoveUp: () -> Unit,
+  onMoveDown: () -> Unit,
+  haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
+) {
+  val key = remember(item) { editState.keyFor(ToolbarZone.MENU, item) }
+  val isSelected = editState.selectedKey == key
+  val isArmedDelete = editState.armedDeleteKey == key
+  val rowTopLeftRef = remember { OffsetRef() }
+  val icon = remember(item) { item.iconVector() }
+  val lowerName = remember(item) { item.name.lowercase() }
+  val latestOnMoveToBar by rememberUpdatedState(onMoveToBar)
+
+  Box(
+    modifier =
+      Modifier.fillMaxWidth()
+        .onGloballyPositioned { rowTopLeftRef.value = it.boundsInRoot().topLeft },
+  ) {
+    Surface(
+      modifier =
+        Modifier.fillMaxWidth()
+          .veyraMinimalSurface(
+            cornerRadius = 16.dp,
+            focusedAccent =
+              if (isArmedDelete) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.primary,
+            isFocused = isSelected || isArmedDelete,
+          )
+          .pointerInput(item) {
+            detectDragGesturesAfterLongPress(
+              onDragStart = { localOffset ->
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                editState.clearSelection()
+                editState.startDrag(
+                  item = item,
+                  sourceZone = ToolbarZone.MENU,
+                  startRootPosition = rowTopLeftRef.value + localOffset,
+                  topItems = topItemsProvider(),
+                  bottomItems = bottomItemsProvider(),
+                )
+              },
+              onDrag = { change, dragAmount ->
+                change.consume()
+                editState.updateDragBy(
+                  dragAmount = dragAmount,
+                  topItems = topItemsProvider(),
+                  bottomItems = bottomItemsProvider(),
+                )
+              },
+              onDragEnd = {
+                val destZone = editState.currentHoveredZone()
+                if (destZone == ToolbarZone.TOP || destZone == ToolbarZone.BOTTOM) {
+                  val destList =
+                    if (destZone == ToolbarZone.TOP) topItemsProvider()
+                    else bottomItemsProvider()
+                  val idx = editState.computeInsertionIndex(destZone, destList)
+                  latestOnMoveToBar(destZone, idx)
+                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                editState.clearDrag()
+              },
+              onDragCancel = { editState.clearDrag() },
+            )
+          }
+          .clickable {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            editState.onItemTapped(ToolbarZone.MENU, item)
+          }
+          .testTag("editable_menu_item_$lowerName"),
+      shape = RoundedCornerShape(16.dp),
+      color = Color.Transparent,
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.DragHandle,
+          contentDescription = "Reordenar o arrastrar a una barra",
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(18.dp),
+        )
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(20.dp),
+        )
+        Text(
+          text = item.label,
+          style = MaterialTheme.typography.bodyMedium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        if (item.isEssentialInMenu) {
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+          ) {
+            Text(
+              text = "Esencial",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+          }
+        }
+        IconButton(
+          onClick = onMoveUp,
+          enabled = index > 0,
+          modifier = Modifier.testTag("menu_move_up_$lowerName"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ArrowUpward,
+            contentDescription = "Subir en el menú",
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        IconButton(
+          onClick = onMoveDown,
+          enabled = index < totalCount - 1,
+          modifier = Modifier.testTag("menu_move_down_$lowerName"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ArrowDownward,
+            contentDescription = "Bajar en el menú",
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+
+    if (isArmedDelete && !item.isEssentialInMenu) {
+      Surface(
+        onClick = {
+          editState.clearSelection()
+          onRemoveItem()
+        },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.error,
+        contentColor = Color.White,
+        shadowElevation = 4.dp,
+        modifier =
+          Modifier.align(Alignment.TopEnd)
+            .padding(2.dp)
+            .size(24.dp)
+            .testTag("delete_badge_menu_$lowerName"),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(Icons.Rounded.Close, contentDescription = "Quitar del menú", modifier = Modifier.size(14.dp))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MenuAddShortcutRow(
+  shortcut: BrowserShortcutId,
+  onAdd: () -> Unit,
+) {
+  val icon = remember(shortcut) { shortcut.iconVector() }
+  val tag = remember(shortcut) { "menu_add_item_${shortcut.name.lowercase()}" }
+  Surface(
+    onClick = onAdd,
+    shape = RoundedCornerShape(16.dp),
+    color = Color.Transparent,
+    modifier =
+      Modifier.fillMaxWidth()
+        .veyraMinimalSurface(cornerRadius = 16.dp)
+        .testTag(tag),
+  ) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .padding(horizontal = 12.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(20.dp),
+      )
+      Text(
+        text = shortcut.label,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      Icon(
+        imageVector = Icons.Rounded.Add,
+        contentDescription = "Agregar ${shortcut.label} al menú",
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+  }
+}
+
+/**
+ * Isolated drag preview pill that reads [BrowserEditModeState.activeDrag] in its own narrow scope
+ * and updates translation inside the layout phase so dragging never recomposes [BrowserScreen].
+ */
+@Composable
+fun FloatingDragGhost(editState: BrowserEditModeState) {
+  val drag = editState.activeDrag ?: return
+  val icon = remember(drag.item) { drag.item.iconVector() }
+  Box(modifier = Modifier.fillMaxSize()) {
+    Surface(
+      shape = CircleShape,
+      color = MaterialTheme.colorScheme.primary,
+      contentColor = MaterialTheme.colorScheme.onPrimary,
+      shadowElevation = 10.dp,
+      modifier =
+        Modifier.offset {
+          val pos = editState.activeDrag?.pointerRootPosition ?: drag.pointerRootPosition
+          IntOffset(
+            x = (pos.x - 42f).roundToInt(),
+            y = (pos.y - 42f).roundToInt(),
+          )
+        },
+    ) {
+      Row(
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Text(
+          text = drag.item.shortLabel,
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
+    }
+  }
+}
+
 /** Floating drag preview pill that tracks the user's finger during WYSIWYG editing. */
 @Composable
 fun FloatingDragGhost(drag: ActiveToolbarDrag?) {
   if (drag == null) return
+  val icon = remember(drag.item) { drag.item.iconVector() }
   Box(modifier = Modifier.fillMaxSize()) {
     Surface(
       shape = CircleShape,
@@ -1263,7 +1510,7 @@ fun FloatingDragGhost(drag: ActiveToolbarDrag?) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         Icon(
-          imageVector = drag.item.iconVector(),
+          imageVector = icon,
           contentDescription = null,
           modifier = Modifier.size(18.dp),
         )

@@ -997,7 +997,7 @@ fun BrowserScreen(
 
     // Floating drag preview ghost while rearranging bars/shortcuts in Edit Mode
     if (editState.isEditMode) {
-      FloatingDragGhost(editState.activeDrag)
+      FloatingDragGhost(editState = editState)
     }
 
     // First-time visual mini-tutorial for Edit Mode
@@ -1174,9 +1174,8 @@ private fun DynamicToolbarRow(
   renderItem: @Composable (BrowserShortcutId, ToolbarZone, Modifier) -> Unit,
 ) {
   val hasOmnibox = BrowserShortcutId.OMNIBOX in items
-  val hovered = editState.isEditMode && editState.currentHoveredZone() == zone
-  val insertIdx =
-    if (hovered) editState.computeInsertionIndex(zone, items) else null
+  val hovered = editState.isEditMode && editState.hoveredZone == zone
+  val insertIdx = if (hovered) editState.hoveredInsertIndex else null
 
   Box(
     modifier =
