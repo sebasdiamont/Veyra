@@ -701,6 +701,9 @@ class BrowserViewModel(
 
   // --- Navigation controls ---
 
+  fun canGoBackNow(): Boolean =
+    overlayStateFlow.value.readerState.isOpen || sessionManager.canGoBackOrReturnToOpener()
+
   fun goBack() {
     inputErrorMessageFlow.value = null
     if (overlayStateFlow.value.readerState.isOpen) {

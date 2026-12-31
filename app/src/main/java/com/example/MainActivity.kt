@@ -285,6 +285,7 @@ class MainActivity : ComponentActivity() {
             onEnsureActiveTab = browserViewModel::ensureActiveTab,
             onOmniboxQueryChange = browserViewModel::updateOmniboxQuery,
             onSubmitBrowserInput = browserViewModel::submitInput,
+            canBrowserGoBackNow = browserViewModel::canGoBackNow,
             onBrowserGoBack = browserViewModel::goBack,
             onBrowserGoForward = browserViewModel::goForward,
             onBrowserReloadOrStop = browserViewModel::reloadOrStop,

@@ -141,6 +141,7 @@ fun BrowserScreen(
   onEnsureActiveTab: () -> Unit,
   onOmniboxQueryChange: (String) -> Unit = {},
   onSubmitInput: (String) -> Boolean,
+  canGoBackNow: (() -> Boolean)? = null,
   onGoBack: () -> Unit,
   onGoForward: () -> Unit,
   onReloadOrStop: () -> Unit,
@@ -344,6 +345,7 @@ fun BrowserScreen(
   val overflowInBottom = BrowserShortcutId.OVERFLOW_MENU in bottomItems
 
   val latestCanGoBack by rememberUpdatedState(uiState.canGoBackActiveTab)
+  val latestCanGoBackNow by rememberUpdatedState(canGoBackNow)
   val latestIsEditMode by rememberUpdatedState(editState.isEditMode)
   val latestShowTutorial by rememberUpdatedState(editState.showTutorial)
   val latestContextMenu by rememberUpdatedState(uiState.contextMenuState)
@@ -401,7 +403,7 @@ fun BrowserScreen(
           isReaderOpen = latestReaderOpen,
           showFindBar = latestShowFindBar,
           isOmniboxFocused = latestOmniboxFocused,
-          canGoBackInTabOrStack = latestCanGoBack,
+          canGoBackInTabOrStack = latestCanGoBackNow?.invoke() ?: latestCanGoBack,
         )
       )
     when (action) {

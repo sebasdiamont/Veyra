@@ -654,6 +654,51 @@ class BrowserViewModelTest {
       }
     }
 
+  @Test
+  fun `canGoBackNow tracks real subpage stack synchronously without jumping to home early`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = buildInMemoryDatabase(context)
+      try {
+        val handles = mutableMapOf<BrowserTabId, FakeTabSessionHandle>()
+        val manager = BrowserSessionManager(sessionFactory = fakeSessionFactory(handles))
+        val viewModel =
+          BrowserViewModel(
+            sessionManager = manager,
+            localBrowserRepository = RoomLocalBrowserRepository(db.bookmarkDao(), db.historyDao()),
+            authSessionProvider = FakeAuthSessionProvider(),
+            ioDispatcher = testDispatcher,
+          )
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        assertTrue(viewModel.submitInput("https://www.wattpad.com/"))
+        advanceUntilIdle()
+        val tabId = viewModel.uiState.value.activeTabId!!
+        val handle = handles.getValue(tabId)
+        assertFalse(viewModel.canGoBackNow())
+
+        handle.emit(
+          url = "https://www.wattpad.com/story/1",
+          isLoading = false,
+          progress = 100,
+          canGoBack = true,
+        )
+        assertTrue(viewModel.canGoBackNow())
+
+        handle.emit(
+          url = "https://www.wattpad.com/",
+          isLoading = false,
+          progress = 100,
+          canGoBack = false,
+        )
+        assertFalse(viewModel.canGoBackNow())
+
+        collectJob.cancel()
+      } finally {
+        db.close()
+      }
+    }
+
   private fun buildInMemoryDatabase(context: Context): VeyraDatabase =
     Room.inMemoryDatabaseBuilder(context, VeyraDatabase::class.java)
       .allowMainThreadQueries()
@@ -750,6 +795,7 @@ private class FakeTabSessionHandle(
     progress: Int = _state.value.progress,
     error: BrowserLoadError? = null,
     isSessionOpen: Boolean = true,
+    canGoBack: Boolean = _state.value.canGoBack,
   ) {
     val next =
       _state.value.copy(
@@ -759,6 +805,7 @@ private class FakeTabSessionHandle(
         progress = progress,
         error = error,
         isSessionOpen = isSessionOpen,
+        canGoBack = canGoBack,
       )
     _state.value = next
     onStateChanged(next)

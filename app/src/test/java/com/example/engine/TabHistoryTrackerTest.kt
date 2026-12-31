@@ -175,4 +175,117 @@ class TabHistoryTrackerTest {
     )
     assertTrue(tracker.effectiveCanGoBack())
   }
+
+  @Test
+  fun `wattpad 15 subpages and subdomains step back one by one even when gecko history omits intermediate routes`() {
+    val tracker = TabHistoryTracker()
+    val searchUrl = "https://www.google.com/search?q=wattpad"
+    val wattpadRedirectOrigin = "https://wattpad.com/"
+    val wattpadHome = "https://www.wattpad.com/"
+    val wattpadEsSubdomain = "https://es.wattpad.com/stories/romance"
+    val books = (1..15).map { idx -> "https://www.wattpad.com/story/$idx-libro-$idx" }
+
+    // Search -> HTTP 301 redirect wattpad.com -> www.wattpad.com (redirect origin must NOT trap Back)
+    tracker.recordNavigation(searchUrl, wattpadRedirectOrigin)
+    tracker.recordRedirect(wattpadRedirectOrigin, wattpadHome)
+    tracker.recordNavigation(wattpadHome, wattpadEsSubdomain)
+
+    var prev = wattpadEsSubdomain
+    books.forEach { bookUrl ->
+      tracker.recordNavigation(prev, bookUrl)
+      prev = bookUrl
+    }
+
+    // GeckoView reports a collapsed history list omitting the 14 intermediate SPA/replaceState books.
+    tracker.onGeckoHistoryChanged(
+      currentIndex = 2,
+      size = 3,
+      entries = listOf(wattpadHome, wattpadEsSubdomain, books.last()),
+    )
+
+    // Back stack must still retain search + home + subdomain + all 14 prior books!
+    assertEquals(17, tracker.backStackSnapshot().size)
+    assertTrue(tracker.effectiveCanGoBack())
+
+    // Pressing Back must walk from book 15 -> 14 -> ... -> 1 -> es.wattpad.com -> www.wattpad.com -> search,
+    // NEVER jumping straight out to main domain via UseNative or looping when fallback loadUri emits history updates.
+    var currentUrl = books.last()
+    for (expectedIdx in 13 downTo 0) {
+      val expectedTarget = books[expectedIdx]
+      val plan = tracker.planGoBack(currentUrl)
+      assertEquals(TabHistoryTracker.GoBackPlan.LoadFallback(expectedTarget), plan)
+      // Simulate fallback loadUri appending target to Gecko's native history list.
+      tracker.recordNavigation(expectedTarget, expectedTarget)
+      tracker.onGeckoHistoryChanged(
+        currentIndex = 3,
+        size = 4,
+        entries = listOf(wattpadHome, wattpadEsSubdomain, books.last(), expectedTarget),
+      )
+      tracker.onPageLoadFinished()
+      assertTrue(tracker.effectiveCanGoBack())
+      currentUrl = expectedTarget
+    }
+
+    assertEquals(
+      TabHistoryTracker.GoBackPlan.LoadFallback(wattpadEsSubdomain),
+      tracker.planGoBack(currentUrl),
+    )
+    tracker.onPageLoadFinished()
+    assertEquals(
+      TabHistoryTracker.GoBackPlan.LoadFallback(wattpadHome),
+      tracker.planGoBack(wattpadEsSubdomain),
+    )
+    tracker.onPageLoadFinished()
+    assertEquals(
+      TabHistoryTracker.GoBackPlan.LoadFallback(searchUrl),
+      tracker.planGoBack(wattpadHome),
+    )
+    tracker.onPageLoadFinished()
+
+    // Now at root search: even though Gecko's native list still has appended entries, effectiveCanGoBack MUST be false.
+    tracker.onGeckoHistoryChanged(
+      currentIndex = 4,
+      size = 5,
+      entries = listOf(wattpadHome, wattpadEsSubdomain, books.last(), wattpadHome, searchUrl),
+    )
+    assertFalse(tracker.effectiveCanGoBack())
+    assertEquals(TabHistoryTracker.GoBackPlan.None, tracker.planGoBack(searchUrl))
+  }
+
+  @Test
+  fun `native goBack to partial gecko root index preserves earlier site prefix and walks all sites`() {
+    val tracker = TabHistoryTracker()
+    val wattpadHome = "https://www.wattpad.com/"
+    val wattpadBook = "https://www.wattpad.com/story/1"
+    val webtoonHome = "https://www.webtoons.com/es/"
+    val webtoonEp = "https://www.webtoons.com/es/action/serie/ep-1"
+
+    tracker.recordNavigation(wattpadHome, wattpadBook)
+    tracker.recordNavigation(wattpadBook, webtoonHome)
+    tracker.recordNavigation(webtoonHome, webtoonEp)
+
+    // Gecko only contains [webtoonHome, webtoonEp] in its current native HistoryList.
+    tracker.onGeckoHistoryChanged(
+      currentIndex = 1,
+      size = 2,
+      entries = listOf(webtoonHome, webtoonEp),
+    )
+
+    assertEquals(TabHistoryTracker.GoBackPlan.UseNative, tracker.planGoBack(webtoonEp))
+    tracker.recordNavigation(webtoonEp, webtoonHome)
+    tracker.onGeckoHistoryChanged(
+      currentIndex = 0,
+      size = 2,
+      entries = listOf(webtoonHome, webtoonEp),
+    )
+
+    // Earlier Wattpad subpages MUST still be intact and reachable!
+    assertEquals(listOf(wattpadHome, wattpadBook), tracker.backStackSnapshot())
+    assertTrue(tracker.effectiveCanGoBack())
+    assertEquals(TabHistoryTracker.GoBackPlan.LoadFallback(wattpadBook), tracker.planGoBack(webtoonHome))
+    tracker.onPageLoadFinished()
+    assertEquals(TabHistoryTracker.GoBackPlan.LoadFallback(wattpadHome), tracker.planGoBack(wattpadBook))
+    tracker.onPageLoadFinished()
+    assertFalse(tracker.effectiveCanGoBack())
+  }
 }

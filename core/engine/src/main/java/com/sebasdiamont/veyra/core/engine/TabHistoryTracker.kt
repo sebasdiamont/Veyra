@@ -29,15 +29,22 @@ class TabHistoryTracker(
 
   private val backStack = ArrayDeque<String>()
   private val forwardStack = ArrayDeque<String>()
+  private val nativeBackUrls = ArrayList<String>()
+  private val nativeForwardUrls = ArrayList<String>()
   private var geckoCanGoBack: Boolean = false
   private var geckoCanGoForward: Boolean = false
   private var pendingDirection: PendingDirection? = null
   private var pendingTargetUrl: String? = null
   private var sawNativeHistoryEntries: Boolean = false
+  private var fallbackHistoryDiverged: Boolean = false
 
-  fun effectiveCanGoBack(): Boolean = geckoCanGoBack || backStack.isNotEmpty()
+  fun effectiveCanGoBack(): Boolean =
+    if (fallbackHistoryDiverged) backStack.isNotEmpty()
+    else geckoCanGoBack || backStack.isNotEmpty()
 
-  fun effectiveCanGoForward(): Boolean = geckoCanGoForward || forwardStack.isNotEmpty()
+  fun effectiveCanGoForward(): Boolean =
+    if (fallbackHistoryDiverged) forwardStack.isNotEmpty()
+    else geckoCanGoForward || forwardStack.isNotEmpty()
 
   fun backStackSnapshot(): List<String> = backStack.toList()
 
@@ -49,7 +56,9 @@ class TabHistoryTracker(
    * Synchronizes with GeckoView's `HistoryDelegate.onHistoryStateChange`.
    *
    * When [entries] is provided, GeckoView's real ordered history list is merged with any earlier
-   * fallback-only prefix entries so neither redirects nor SPA transitions drop previous pages.
+   * fallback-only prefix and trailing SPA/`replaceState` suffix entries so subpages and subdomains
+   * are never collapsed away. Once fallback `loadUri()` navigation diverges from GeckoView's native
+   * list, only native metadata is updated so fallback history cannot loop or leak stale pages.
    */
   fun onGeckoHistoryChanged(
     currentIndex: Int,
@@ -69,26 +78,62 @@ class TabHistoryTracker(
       val nativeForward =
         normalized.subList(clampedIdx + 1, normalized.size).filter(::isValidUrl).asReversed()
 
+      nativeBackUrls.clear()
+      nativeBackUrls.addAll(nativeBack)
+      nativeForwardUrls.clear()
+      nativeForwardUrls.addAll(nativeForward)
+
+      if (fallbackHistoryDiverged) {
+        if (!canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null) {
+          pendingDirection = null
+        } else if (!canGoForward && pendingDirection == PendingDirection.FORWARD && pendingTargetUrl == null) {
+          pendingDirection = null
+        }
+        return
+      }
+
       // Preserve any earlier fallback-only entries that preceded GeckoView's first history item
-      // (e.g., after a partial session restore or when a site replaced the root entry).
+      // (e.g., after a partial session restore or when a site replaced the root entry) AND any
+      // trailing SPA/replaceState/subpage entries recorded after GeckoView's last native entry.
+      val currentBackList = backStack.toList()
       val firstNativeAnchor = nativeBack.firstOrNull() ?: normalized[clampedIdx].takeIf(::isValidUrl)
+      val anchorIdx =
+        if (firstNativeAnchor != null) findPrefixAnchorIndex(currentBackList, nativeBack, firstNativeAnchor)
+        else -1
       val preservedPrefix =
-        if (firstNativeAnchor != null && pendingDirection == null) {
-          val anchorIdx = backStack.indexOfLast { it == firstNativeAnchor }
-          if (anchorIdx > 0) backStack.toList().subList(0, anchorIdx) else emptyList()
-        } else if (firstNativeAnchor != null && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null && !canGoBack) {
-          val anchorIdx = backStack.indexOfLast { it == firstNativeAnchor }
-          if (anchorIdx > 0) backStack.toList().subList(0, anchorIdx) else emptyList()
+        when {
+          firstNativeAnchor == null -> emptyList()
+          pendingDirection == null ->
+            if (anchorIdx > 0) currentBackList.subList(0, anchorIdx) else emptyList()
+          pendingDirection == PendingDirection.BACK && pendingTargetUrl == null && !canGoBack ->
+            // After planGoBack(UseNative) popped firstNativeAnchor, remaining backStack items
+            // before firstNativeAnchor are earlier prefix pages that must NOT be discarded.
+            if (anchorIdx >= 0) currentBackList.subList(0, anchorIdx) else currentBackList
+          else -> emptyList()
+        }
+
+      val lastNativeAnchor = nativeBack.lastOrNull()
+      val preservedSuffix =
+        if (pendingDirection == null && lastNativeAnchor != null) {
+          val lastIdx = currentBackList.indexOfLast { it == lastNativeAnchor }
+          if (lastIdx in 0 until currentBackList.lastIndex) {
+            currentBackList.subList(lastIdx + 1, currentBackList.size)
+          } else {
+            emptyList()
+          }
         } else {
           emptyList()
         }
 
       if (nativeBack.isNotEmpty() || (!canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null)) {
-        val mergedBack = ArrayList<String>(preservedPrefix.size + nativeBack.size)
+        val mergedBack = ArrayList<String>(preservedPrefix.size + nativeBack.size + preservedSuffix.size)
         for (url in preservedPrefix) {
           if (mergedBack.lastOrNull() != url) mergedBack.add(url)
         }
         for (url in nativeBack) {
+          if (mergedBack.lastOrNull() != url) mergedBack.add(url)
+        }
+        for (url in preservedSuffix) {
           if (mergedBack.lastOrNull() != url) mergedBack.add(url)
         }
         backStack.clear()
@@ -102,6 +147,15 @@ class TabHistoryTracker(
         forwardStack.addLast(url)
       }
 
+      if (!canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null) {
+        pendingDirection = null
+      } else if (!canGoForward && pendingDirection == PendingDirection.FORWARD && pendingTargetUrl == null) {
+        pendingDirection = null
+      }
+      return
+    }
+
+    if (fallbackHistoryDiverged) {
       if (!canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null) {
         pendingDirection = null
       } else if (!canGoForward && pendingDirection == PendingDirection.FORWARD && pendingTargetUrl == null) {
@@ -128,8 +182,8 @@ class TabHistoryTracker(
     geckoCanGoBack = canGoBack
     // Avoid wiping recorded subpages if GeckoView briefly flickers canGoBack=false during an async
     // SPA/redirect transition; only clear when at most the single root entry remains.
-    if (!canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null) {
-      if (backStack.size <= 1) {
+    if (!fallbackHistoryDiverged && !canGoBack && pendingDirection == PendingDirection.BACK && pendingTargetUrl == null) {
+      if (!sawNativeHistoryEntries || backStack.size <= 1) {
         backStack.clear()
       }
       pendingDirection = null
@@ -138,7 +192,7 @@ class TabHistoryTracker(
 
   fun onGeckoCanGoForwardChanged(canGoForward: Boolean) {
     geckoCanGoForward = canGoForward
-    if (!canGoForward && pendingDirection == PendingDirection.FORWARD && pendingTargetUrl == null) {
+    if (!fallbackHistoryDiverged && !canGoForward && pendingDirection == PendingDirection.FORWARD && pendingTargetUrl == null) {
       if (forwardStack.size <= 1) {
         forwardStack.clear()
       }
@@ -189,6 +243,19 @@ class TabHistoryTracker(
   }
 
   /**
+   * Records an HTTP redirect (301/302/etc.) from [previousUrl] to [nextUrl] without pushing the
+   * transient bounce URL [previousUrl] onto [backStack], preventing redirect back-button traps.
+   */
+  fun recordRedirect(previousUrl: String, nextUrl: String) {
+    val next = nextUrl.trim()
+    if (!isValidUrl(next)) return
+    if (pendingDirection != null) {
+      pendingDirection = null
+      pendingTargetUrl = null
+    }
+  }
+
+  /**
    * Notifies the tracker that a location commit arrived for [url], clearing a matching pending
    * fallback guard so the next user-initiated navigation is recorded normally.
    */
@@ -209,7 +276,11 @@ class TabHistoryTracker(
 
   fun planGoBack(currentUrl: String): GoBackPlan {
     val current = currentUrl.trim()
-    if (geckoCanGoBack) {
+    val canUseNative =
+      !fallbackHistoryDiverged &&
+        geckoCanGoBack &&
+        (!sawNativeHistoryEntries || backStack.isEmpty() || nativeBackUrls.lastOrNull() == backStack.lastOrNull())
+    if (canUseNative) {
       val popped = backStack.removeLastOrNull()
       if (isValidUrl(current) && current != popped && forwardStack.lastOrNull() != current) {
         forwardStack.addLast(current)
@@ -222,6 +293,7 @@ class TabHistoryTracker(
       return GoBackPlan.UseNative
     }
     if (backStack.isNotEmpty()) {
+      fallbackHistoryDiverged = true
       val targetUrl = backStack.removeLast()
       if (isValidUrl(current) && current != targetUrl && forwardStack.lastOrNull() != current) {
         forwardStack.addLast(current)
@@ -238,7 +310,11 @@ class TabHistoryTracker(
 
   fun planGoForward(currentUrl: String): GoForwardPlan {
     val current = currentUrl.trim()
-    if (geckoCanGoForward) {
+    val canUseNative =
+      !fallbackHistoryDiverged &&
+        geckoCanGoForward &&
+        (!sawNativeHistoryEntries || forwardStack.isEmpty() || nativeForwardUrls.lastOrNull() == forwardStack.lastOrNull())
+    if (canUseNative) {
       val popped = forwardStack.removeLastOrNull()
       if (isValidUrl(current) && current != popped && backStack.lastOrNull() != current) {
         backStack.addLast(current)
@@ -251,6 +327,7 @@ class TabHistoryTracker(
       return GoForwardPlan.UseNative
     }
     if (forwardStack.isNotEmpty()) {
+      fallbackHistoryDiverged = true
       val targetUrl = forwardStack.removeLast()
       if (isValidUrl(current) && current != targetUrl && backStack.lastOrNull() != current) {
         backStack.addLast(current)
@@ -271,8 +348,45 @@ class TabHistoryTracker(
     pendingDirection = null
     pendingTargetUrl = null
     sawNativeHistoryEntries = false
+    fallbackHistoryDiverged = false
+    nativeBackUrls.clear()
+    nativeForwardUrls.clear()
     backStack.clear()
     forwardStack.clear()
+  }
+
+  private fun findPrefixAnchorIndex(
+    currentBackList: List<String>,
+    nativeBack: List<String>,
+    firstNativeAnchor: String,
+  ): Int {
+    if (nativeBack.size > 1 && currentBackList.size >= nativeBack.size) {
+      val maxStart = currentBackList.size - nativeBack.size
+      for (start in maxStart downTo 0) {
+        if (currentBackList[start] == firstNativeAnchor &&
+          containsInOrder(currentBackList, start, nativeBack)
+        ) {
+          return start
+        }
+      }
+    }
+    return currentBackList.indexOfLast { it == firstNativeAnchor }
+  }
+
+  private fun containsInOrder(
+    haystack: List<String>,
+    startIndex: Int,
+    needle: List<String>,
+  ): Boolean {
+    var hayIdx = startIndex
+    for (target in needle) {
+      while (hayIdx < haystack.size && haystack[hayIdx] != target) {
+        hayIdx++
+      }
+      if (hayIdx >= haystack.size) return false
+      hayIdx++
+    }
+    return true
   }
 
   private fun isValidUrl(url: String): Boolean =

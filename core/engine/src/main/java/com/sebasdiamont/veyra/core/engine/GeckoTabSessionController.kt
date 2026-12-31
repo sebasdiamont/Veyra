@@ -109,6 +109,7 @@ class GeckoTabSessionController(
   private var hasScheduledTimers: Boolean = false
   private var hasScheduledTranslationTimer: Boolean = false
   private var pendingLoadPreviousUrl: String? = null
+  private var pendingRedirectTargetUrl: String? = null
   private var lastSecurityHost: String? = null
   private val historyTracker = TabHistoryTracker(maxEntries = MAX_INTERNAL_HISTORY)
   private val mainHandler: Handler by lazy(LazyThreadSafetyMode.NONE) {
@@ -195,7 +196,7 @@ class GeckoTabSessionController(
         val historyCurrentUrl = historyUrls.getOrNull(historyList.currentIndex).orEmpty()
         val previousUrl = _state.value.url
         val isStaleLoadOrigin =
-          _state.value.isLoading &&
+          (_state.value.isLoading || historyTracker.hasPendingNavigation()) &&
             pendingLoadPreviousUrl != null &&
             historyCurrentUrl == pendingLoadPreviousUrl
         val shouldSyncUrl =
@@ -204,7 +205,12 @@ class GeckoTabSessionController(
             historyCurrentUrl != previousUrl &&
             !isStaleLoadOrigin
         if (shouldSyncUrl) {
-          historyTracker.recordNavigation(previousUrl, historyCurrentUrl)
+          if (pendingRedirectTargetUrl != null && historyCurrentUrl == pendingRedirectTargetUrl) {
+            pendingRedirectTargetUrl = null
+            historyTracker.recordRedirect(previousUrl, historyCurrentUrl)
+          } else {
+            historyTracker.recordNavigation(previousUrl, historyCurrentUrl)
+          }
           pendingLoadPreviousUrl = null
         }
         historyTracker.onGeckoHistoryChanged(
@@ -248,7 +254,12 @@ class GeckoTabSessionController(
         val previousUrl = _state.value.url
         val urlChanged = nextUrl.isNotEmpty() && nextUrl != previousUrl
         if (urlChanged) {
-          historyTracker.recordNavigation(previousUrl, nextUrl)
+          if (pendingRedirectTargetUrl != null && nextUrl == pendingRedirectTargetUrl) {
+            pendingRedirectTargetUrl = null
+            historyTracker.recordRedirect(previousUrl, nextUrl)
+          } else {
+            historyTracker.recordNavigation(previousUrl, nextUrl)
+          }
           pendingLoadPreviousUrl = null
           blockedTrackerCount = 0
           lastEmittedBlockedCount = 0
@@ -333,9 +344,17 @@ class GeckoTabSessionController(
       ): GeckoResult<AllowOrDeny> {
         if (closed) return GeckoResult.deny()
         val requestUri = request.uri
+        val trimmedRequestUri = requestUri.trim()
         return when {
           UrlInputParser.isAllowedNavigationUri(requestUri) ||
-            UrlInputParser.isSubframeSafeInternalUri(requestUri) -> GeckoResult.allow()
+            UrlInputParser.isSubframeSafeInternalUri(requestUri) -> {
+            if (request.isRedirect && request.target != NavigationDelegate.TARGET_WINDOW_NEW) {
+              pendingRedirectTargetUrl = trimmedRequestUri
+            } else if (request.isDirectNavigation && !request.isRedirect) {
+              pendingRedirectTargetUrl = null
+            }
+            GeckoResult.allow()
+          }
           UrlInputParser.isExternalAppScheme(requestUri) -> {
             sessionCallbacks.onExternalAppUriRequested(requestUri)
             GeckoResult.deny()
@@ -387,6 +406,7 @@ class GeckoTabSessionController(
         if (closed) return null
         cancelLoadingTimers()
         pendingLoadPreviousUrl = null
+        pendingRedirectTargetUrl = null
         historyTracker.onPageLoadFinished()
         val mapped = error.toBrowserLoadError(uri)
         updateState {
@@ -415,9 +435,14 @@ class GeckoTabSessionController(
         if (urlChanged) {
           // Record history BEFORE updating _state.value.url so a subsequent onLocationChange
           // carrying the same URL does not see urlChanged == false and drop the previous page.
-          historyTracker.recordNavigation(previousUrl, nextUrl)
+          if (pendingRedirectTargetUrl != null && nextUrl == pendingRedirectTargetUrl) {
+            pendingRedirectTargetUrl = null
+            historyTracker.recordRedirect(previousUrl, nextUrl)
+          } else {
+            historyTracker.recordNavigation(previousUrl, nextUrl)
+          }
           pendingLoadPreviousUrl = null
-        } else if (nextUrl.isNotEmpty()) {
+        } else if (nextUrl.isNotEmpty() && pendingLoadPreviousUrl == null) {
           historyTracker.onNavigationCommitted(nextUrl)
         }
         val nextHost = if (urlChanged) UrlInputParser.extractDomain(nextUrl) else ""
@@ -485,6 +510,7 @@ class GeckoTabSessionController(
         if (closed) return
         cancelLoadingTimers()
         pendingLoadPreviousUrl = null
+        pendingRedirectTargetUrl = null
         historyTracker.onPageLoadFinished()
         if (success) lastEmittedProgress = 100
         updateState { current ->
@@ -1090,11 +1116,12 @@ class GeckoTabSessionController(
     lastEmittedProgress = 5
     scheduleLoadingWatchdog()
     val previousUrl = _state.value.url
+    pendingRedirectTargetUrl = null
     if (recordHistory && previousUrl != trimmed) {
       historyTracker.recordNavigation(previousUrl, trimmed)
       pendingLoadPreviousUrl = previousUrl.takeIf { it.isNotBlank() }
     } else if (!recordHistory) {
-      pendingLoadPreviousUrl = null
+      pendingLoadPreviousUrl = previousUrl.takeIf { it.isNotBlank() && it != trimmed }
     }
     updateState {
       it.copy(
@@ -1119,7 +1146,8 @@ class GeckoTabSessionController(
           updateState {
             it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
           }
-          activeSession.goBack()
+          // Bypass userInteraction filtering so SPA/subpage history entries are never skipped.
+          activeSession.goBack(false)
         }
       }
       is TabHistoryTracker.GoBackPlan.LoadFallback -> {
@@ -1142,7 +1170,7 @@ class GeckoTabSessionController(
           updateState {
             it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
           }
-          activeSession.goForward()
+          activeSession.goForward(false)
         }
       }
       is TabHistoryTracker.GoForwardPlan.LoadFallback -> {
@@ -1516,6 +1544,7 @@ class GeckoTabSessionController(
     cancelTranslationTimer()
     exitFullScreenIfActive()
     pendingLoadPreviousUrl = null
+    pendingRedirectTargetUrl = null
     lastSecurityHost = null
     historyTracker.clear()
     latestSessionState = null
