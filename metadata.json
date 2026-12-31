@@ -1,0 +1,6 @@
+{
+  "name": "Veyra",
+  "description": "Navegador web nativo para Android basado en Kotlin, Jetpack Compose, Material 3 y Mozilla GeckoView.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

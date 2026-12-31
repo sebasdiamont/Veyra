@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "384368723889",
+    "project_id": "veyra-browser-kuro",
+    "storage_bucket": "veyra-browser-kuro.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:384368723889:android:6f828c67d9a6d7b95e5f90",
+        "android_client_info": {
+          "package_name": "com.sebasdiamont.veyra"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "384368723889-i0uctsuvecdgtlgenh87hr5qa6c4efse.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sebasdiamont.veyra",
+            "certificate_hash": "6aac73093a193dbd685dda0e453c034ffb6b4bdd"
+          }
+        },
+        {
+          "client_id": "384368723889-m0ulm35duhlf5uoa8sslcuckfg8s8asq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCBkpzNanoJ1VrL07I5VgD8BD00-x9w8Vg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "384368723889-m0ulm35duhlf5uoa8sslcuckfg8s8asq.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
