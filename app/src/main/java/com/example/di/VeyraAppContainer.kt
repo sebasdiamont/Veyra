@@ -7,6 +7,7 @@ import com.sebasdiamont.veyra.core.data.repository.RoomLocalBrowserRepository
 import com.sebasdiamont.veyra.core.data.repository.RoomSyncLocalStorage
 import com.sebasdiamont.veyra.core.data.repository.SyncLocalStorage
 import com.sebasdiamont.veyra.core.engine.BrowserEngineConfig
+import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
 import com.sebasdiamont.veyra.core.engine.GeckoRuntimeProvider
 import com.sebasdiamont.veyra.core.sync.AndroidConnectivityMonitor
 import com.sebasdiamont.veyra.core.sync.AuthSessionProvider
@@ -31,6 +32,10 @@ class VeyraAppContainer(context: Context) {
       context = appContext,
       config = BrowserEngineConfig(javaScriptEnabled = true, consoleOutputEnabled = false),
     )
+  }
+
+  val browserSessionManager: BrowserSessionManager by lazy {
+    BrowserSessionManager(runtimeProvider = geckoRuntimeProvider)
   }
 
   private val database: VeyraDatabase by lazy { VeyraDatabase.getInstance(appContext) }

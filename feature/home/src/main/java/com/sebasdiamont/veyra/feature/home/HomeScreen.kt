@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,11 +69,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
@@ -97,10 +106,17 @@ fun HomeScreen(
   onReopenClaimPrompt: () -> Unit = {},
   onDismissAuthError: () -> Unit = {},
   onDismissAuthNotice: () -> Unit = {},
+  openTabCount: Int = 0,
+  onSubmitBrowserInput: (String) -> Boolean = { false },
+  onOpenBrowser: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val focusManager = LocalFocusManager.current
   var visible by remember { mutableStateOf(false) }
+  var omniboxText by remember { mutableStateOf("") }
+  var isOmniboxFocused by remember { mutableStateOf(false) }
+  var omniboxError by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(Unit) { visible = true }
 
   VeyraAmbientBackground(modifier = modifier) {
@@ -202,7 +218,7 @@ fun HomeScreen(
           }
         }
 
-        // Provisional omnibox preview (non-interactive placeholder, clearly marked)
+        // Interactive omnibox connected to GeckoView BrowserScreen
         AnimatedVisibility(
           visible = visible,
           enter =
@@ -212,37 +228,148 @@ fun HomeScreen(
                 initialOffsetY = { it / 5 },
               ),
         ) {
-          Surface(
-            modifier = Modifier.fillMaxWidth().testTag("provisional_omnibox_preview"),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 2.dp,
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 52.dp)
+                  .testTag("provisional_omnibox_preview"),
+              shape = CircleShape,
+              color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+              border =
+                BorderStroke(
+                  width = if (isOmniboxFocused) 1.5.dp else 1.dp,
+                  color =
+                    if (omniboxError != null) {
+                      MaterialTheme.colorScheme.error
+                    } else if (isOmniboxFocused) {
+                      MaterialTheme.colorScheme.primary
+                    } else {
+                      MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
+              tonalElevation = 2.dp,
             ) {
-              Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = "Barra provisional",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-              )
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector =
+                    if (omniboxText.isBlank()) Icons.Rounded.Search else Icons.Rounded.Lock,
+                  contentDescription = "Buscar o escribir dirección web",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
+                )
+                Box(
+                  modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (omniboxText.isEmpty()) {
+                    Text(
+                      text = "Buscar o escribir dirección web",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  BasicTextField(
+                    value = omniboxText,
+                    onValueChange = { next ->
+                      omniboxText = next
+                      if (omniboxError != null) omniboxError = null
+                    },
+                    singleLine = true,
+                    textStyle =
+                      MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions =
+                      KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                      ),
+                    keyboardActions =
+                      KeyboardActions(
+                        onGo = {
+                          val query = omniboxText.trim()
+                          if (query.isEmpty()) {
+                            focusManager.clearFocus()
+                            onOpenBrowser()
+                          } else if (onSubmitBrowserInput(query)) {
+                            omniboxError = null
+                            omniboxText = ""
+                            focusManager.clearFocus()
+                          } else {
+                            omniboxError = "Dirección no válida o esquema no permitido."
+                          }
+                        },
+                      ),
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .onFocusChanged { isOmniboxFocused = it.isFocused }
+                        .testTag("home_omnibox_input"),
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    val query = omniboxText.trim()
+                    if (query.isEmpty()) {
+                      focusManager.clearFocus()
+                      onOpenBrowser()
+                    } else if (onSubmitBrowserInput(query)) {
+                      omniboxError = null
+                      omniboxText = ""
+                      focusManager.clearFocus()
+                    } else {
+                      omniboxError = "Dirección no válida o esquema no permitido."
+                    }
+                  },
+                  modifier = Modifier.testTag("home_omnibox_submit_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription =
+                      if (omniboxText.isBlank()) "Abrir navegador" else "Navegar",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+            }
+
+            if (omniboxError != null) {
               Text(
-                text = "Barra de navegación · próximamente",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                text = omniboxError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 16.dp).testTag("home_omnibox_error_text"),
               )
-              Text(
-                text = "GECKO",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-              )
+            } else if (openTabCount > 0) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.End,
+              ) {
+                TextButton(
+                  onClick = onOpenBrowser,
+                  modifier =
+                    Modifier.heightIn(min = 48.dp).testTag("home_open_browser_button"),
+                ) {
+                  Text(
+                    text =
+                      if (openTabCount == 1) {
+                        "Volver a 1 pestaña abierta"
+                      } else {
+                        "Volver a $openTabCount pestañas abiertas"
+                      },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
             }
           }
         }

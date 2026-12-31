@@ -1,0 +1,238 @@
+package com.example.engine
+
+import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
+import com.sebasdiamont.veyra.core.engine.BrowserTabId
+import com.sebasdiamont.veyra.core.engine.BrowserTabState
+import com.sebasdiamont.veyra.core.engine.TabSessionFactory
+import com.sebasdiamont.veyra.core.engine.TabSessionHandle
+import com.sebasdiamont.veyra.core.engine.UrlInputParser
+import com.sebasdiamont.veyra.core.engine.UrlParseResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.mozilla.geckoview.GeckoSession
+
+class BrowserSessionManagerTest {
+
+  private class FakeTabSessionHandle(
+    override val id: BrowserTabId,
+    initialUrl: String,
+    createdAtMillis: Long,
+    private val onStateChanged: (BrowserTabState) -> Unit,
+    private val onCloseRequested: (BrowserTabId) -> Unit,
+  ) : TabSessionHandle {
+    private val _state =
+      MutableStateFlow(
+        BrowserTabState(
+          id = id,
+          url = initialUrl,
+          createdAtMillis = createdAtMillis,
+          lastActiveAtMillis = createdAtMillis,
+        )
+      )
+    override val state: StateFlow<BrowserTabState> = _state.asStateFlow()
+
+    val loadedUris = mutableListOf<String>()
+    var openCount = 0
+    var goBackCount = 0
+    var goForwardCount = 0
+    var reloadCount = 0
+    var stopCount = 0
+    var closeCount = 0
+
+    override fun open() {
+      openCount++
+      emitUpdate { it.copy(isSessionOpen = true) }
+    }
+
+    override fun loadUri(uri: String) {
+      open()
+      loadedUris.add(uri)
+      emitUpdate { it.copy(url = uri, isLoading = true, progress = 10, error = null) }
+    }
+
+    override fun goBack() {
+      goBackCount++
+    }
+
+    override fun goForward() {
+      goForwardCount++
+    }
+
+    override fun reload() {
+      reloadCount++
+    }
+
+    override fun stop() {
+      stopCount++
+      emitUpdate { it.copy(isLoading = false) }
+    }
+
+    override fun close() {
+      closeCount++
+      emitUpdate { it.copy(isSessionOpen = false, isLoading = false) }
+    }
+
+    override fun markActive(timestampMillis: Long) {
+      emitUpdate { it.copy(lastActiveAtMillis = timestampMillis) }
+    }
+
+    override fun asGeckoSessionOrNull(): GeckoSession? = null
+
+    fun simulateTitleChange(title: String) {
+      emitUpdate { it.copy(title = title) }
+    }
+
+    fun simulatePageFinish() {
+      emitUpdate { it.copy(isLoading = false, progress = 100) }
+    }
+
+    fun requestCloseFromContent() {
+      onCloseRequested(id)
+    }
+
+    private fun emitUpdate(transform: (BrowserTabState) -> BrowserTabState) {
+      var updated: BrowserTabState? = null
+      _state.update { current -> transform(current).also { updated = it } }
+      updated?.let(onStateChanged)
+    }
+  }
+
+  private class Harness {
+    var now = 1_000L
+    private var nextId = 1
+    val createdHandles = LinkedHashMap<BrowserTabId, FakeTabSessionHandle>()
+
+    val manager =
+      BrowserSessionManager(
+        sessionFactory =
+          TabSessionFactory { tabId, initialUrl, createdAtMillis, onStateChanged, _, onCloseRequested ->
+            FakeTabSessionHandle(
+                id = tabId,
+                initialUrl = initialUrl,
+                createdAtMillis = createdAtMillis,
+                onStateChanged = onStateChanged,
+                onCloseRequested = onCloseRequested,
+              )
+              .also { createdHandles[tabId] = it }
+          },
+        urlInputParser = UrlInputParser(),
+        clockMillis = { now },
+        tabIdGenerator = { BrowserTabId("tab-${nextId++}") },
+      )
+  }
+
+  @Test
+  fun `create select and close tabs maintain deterministic active tab and close handles`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(initialUrl = "https://example.com")
+    harness.now = 2_000L
+    val tab2 = harness.manager.createTab(select = false, openImmediately = true)
+    harness.now = 3_000L
+    val tab3 = harness.manager.createTab(initialUrl = "https://mozilla.org")
+
+    assertEquals(3, harness.manager.snapshot.value.tabs.size)
+    assertEquals(tab3, harness.manager.snapshot.value.activeTabId)
+
+    harness.now = 4_000L
+    assertTrue(harness.manager.selectTab(tab2))
+    assertEquals(tab2, harness.manager.snapshot.value.activeTabId)
+    assertEquals(4_000L, harness.manager.getTabState(tab2)?.lastActiveAtMillis)
+    assertFalse(harness.manager.selectTab(BrowserTabId("missing")))
+
+    // Closing middle active tab selects next neighbor (tab3).
+    assertTrue(harness.manager.closeTab(tab2))
+    assertEquals(1, harness.createdHandles[tab2]?.closeCount)
+    assertEquals(tab3, harness.manager.snapshot.value.activeTabId)
+
+    // Closing last tab in list selects previous neighbor (tab1).
+    assertTrue(harness.manager.closeTab(tab3))
+    assertEquals(tab1, harness.manager.snapshot.value.activeTabId)
+
+    // Closing remaining tab leaves activeTab null.
+    assertTrue(harness.manager.closeTab(tab1))
+    assertNull(harness.manager.snapshot.value.activeTabId)
+    assertTrue(harness.manager.snapshot.value.tabs.isEmpty())
+    assertFalse(harness.manager.closeTab(tab1))
+  }
+
+  @Test
+  fun `loadInput resolves url or search creates active tab when empty and ignores rejected input`() {
+    val harness = Harness()
+
+    val rejected = harness.manager.loadInput("javascript:alert(1)")
+    assertTrue(rejected is UrlParseResult.Rejected)
+    assertTrue(harness.manager.snapshot.value.tabs.isEmpty())
+
+    val loadResult = harness.manager.loadInput("example.org/docs")
+    assertEquals(UrlParseResult.LoadUrl("https://example.org/docs"), loadResult)
+    val activeId = harness.manager.snapshot.value.activeTabId
+    assertNotNull(activeId)
+    assertEquals(listOf("https://example.org/docs"), harness.createdHandles[activeId]?.loadedUris)
+
+    val searchResult = harness.manager.loadInput("kotlin multiplataforma")
+    assertEquals(
+      UrlParseResult.Search(
+        query = "kotlin multiplataforma",
+        url = "https://duckduckgo.com/?q=kotlin%20multiplataforma",
+      ),
+      searchResult,
+    )
+    assertEquals(
+      listOf(
+        "https://example.org/docs",
+        "https://duckduckgo.com/?q=kotlin%20multiplataforma",
+      ),
+      harness.createdHandles[activeId]?.loadedUris,
+    )
+  }
+
+  @Test
+  fun `navigation actions delegate cleanly and delegate state updates flow into snapshot`() {
+    val harness = Harness()
+    val tabId = harness.manager.createTab(initialUrl = "https://example.com")
+    val handle = harness.createdHandles.getValue(tabId)
+
+    harness.manager.goBack()
+    harness.manager.goForward()
+    harness.manager.reload()
+    harness.manager.stop()
+
+    assertEquals(1, handle.goBackCount)
+    assertEquals(1, handle.goForwardCount)
+    assertEquals(1, handle.reloadCount)
+    assertEquals(1, handle.stopCount)
+
+    handle.simulateTitleChange("Example Domain")
+    handle.simulatePageFinish()
+
+    val active = harness.manager.activeTab
+    assertNotNull(active)
+    assertEquals("Example Domain", active?.title)
+    assertFalse(active!!.isLoading)
+    assertEquals(100, active.progress)
+  }
+
+  @Test
+  fun `onCloseRequest from content and closeAllTabs dispose every session`() {
+    val harness = Harness()
+    val tab1 = harness.manager.createTab(openImmediately = true)
+    val tab2 = harness.manager.createTab(openImmediately = true)
+
+    harness.createdHandles.getValue(tab1).requestCloseFromContent()
+    assertEquals(1, harness.createdHandles[tab1]?.closeCount)
+    assertEquals(tab2, harness.manager.snapshot.value.activeTabId)
+
+    harness.manager.closeAllTabs()
+    assertEquals(1, harness.createdHandles[tab2]?.closeCount)
+    assertNull(harness.manager.activeTab)
+    assertTrue(harness.manager.snapshot.value.tabs.isEmpty())
+  }
+}

@@ -18,6 +18,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.navigation.VeyraNavHost
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
+import com.sebasdiamont.veyra.feature.home.BrowserViewModel
 import com.sebasdiamont.veyra.feature.home.HomeViewModel
 
 class MainActivity : ComponentActivity() {
@@ -42,7 +43,17 @@ class MainActivity : ComponentActivity() {
               connectivityMonitor = container.connectivityMonitor,
             )
         )
+      val browserViewModel: BrowserViewModel =
+        viewModel(
+          factory =
+            BrowserViewModel.Factory(
+              sessionManager = container.browserSessionManager,
+              localBrowserRepository = container.localBrowserRepository,
+              authSessionProvider = container.authSessionProvider,
+            )
+        )
       val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
+      val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
 
       VeyraTheme(themeMode = themeMode) {
         Scaffold(
@@ -51,6 +62,7 @@ class MainActivity : ComponentActivity() {
         ) { innerPadding ->
           VeyraNavHost(
             uiState = uiState,
+            browserUiState = browserUiState,
             themeMode = themeMode,
             onSelectThemeMode = { themeMode = it },
             onCycleThemeMode = {
@@ -61,6 +73,21 @@ class MainActivity : ComponentActivity() {
                   VeyraThemeMode.LIGHT -> VeyraThemeMode.SYSTEM
                 }
             },
+            resolveGeckoSession = browserViewModel::getGeckoSessionOrNull,
+            onEnsureActiveTab = browserViewModel::ensureActiveTab,
+            onSubmitBrowserInput = browserViewModel::submitInput,
+            onBrowserGoBack = browserViewModel::goBack,
+            onBrowserGoForward = browserViewModel::goForward,
+            onBrowserReloadOrStop = browserViewModel::reloadOrStop,
+            onBrowserRetryCurrentTab = browserViewModel::reload,
+            onNewTab = { browserViewModel.openNewTab() },
+            onSelectTab = browserViewModel::selectTab,
+            onCloseTab = browserViewModel::closeTab,
+            onToggleBookmarkCurrentPage = browserViewModel::toggleBookmarkForCurrentPage,
+            onOpenBookmark = browserViewModel::openBookmark,
+            onDeleteBookmark = browserViewModel::deleteBookmark,
+            onDismissBrowserInputError = browserViewModel::dismissInputError,
+            onDismissBrowserNotice = browserViewModel::dismissNotice,
             onSignInWithGoogle = homeViewModel::signInWithGoogle,
             onSignOut = homeViewModel::signOut,
             onRequestSync = homeViewModel::requestSync,
@@ -69,7 +96,8 @@ class MainActivity : ComponentActivity() {
             onReopenClaimPrompt = homeViewModel::reopenClaimPrompt,
             onDismissAuthError = homeViewModel::dismissAuthError,
             onDismissAuthNotice = homeViewModel::dismissAuthNotice,
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentPadding = innerPadding,
+            modifier = Modifier.fillMaxSize(),
           )
         }
       }
