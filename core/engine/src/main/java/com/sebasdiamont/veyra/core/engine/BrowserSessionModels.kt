@@ -1,5 +1,7 @@
 package com.sebasdiamont.veyra.core.engine
 
+import android.content.Context
+import android.net.Uri
 import java.io.InputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -145,6 +147,8 @@ data class IncomingDownload(
   val contentLengthBytes: Long,
   val statusCode: Int,
   val inputStream: InputStream?,
+  val requestHeaders: Map<String, String> = emptyMap(),
+  val isPrivate: Boolean = false,
 )
 
 /** Long-press target forwarded from GeckoView's ContentDelegate.onContextMenu. */
@@ -171,6 +175,77 @@ data class PendingPermissionPrompt(
   val kind: BrowserPermissionKind,
   val onDecision: (allow: Boolean, remember: Boolean) -> Unit,
 )
+
+enum class ChoicePromptMode {
+  MENU,
+  SINGLE,
+  MULTIPLE,
+}
+
+data class ChoicePromptItem(
+  val id: String,
+  val label: String,
+  val selected: Boolean = false,
+  val disabled: Boolean = false,
+  val isGroupHeader: Boolean = false,
+  val isSeparator: Boolean = false,
+  val indentLevel: Int = 0,
+)
+
+/** Interactive web page prompt forwarded from GeckoView's [org.mozilla.geckoview.GeckoSession.PromptDelegate]. */
+sealed interface PendingWebPrompt {
+  data class Alert(
+    val title: String,
+    val message: String,
+    val onDismiss: () -> Unit,
+  ) : PendingWebPrompt
+
+  data class Confirm(
+    val title: String,
+    val message: String,
+    val positiveLabel: String = "Aceptar",
+    val negativeLabel: String = "Cancelar",
+    val onDecision: (accepted: Boolean) -> Unit,
+  ) : PendingWebPrompt
+
+  data class TextInput(
+    val title: String,
+    val message: String,
+    val defaultValue: String,
+    val onConfirm: (String) -> Unit,
+    val onDismiss: () -> Unit,
+  ) : PendingWebPrompt
+
+  data class Choice(
+    val title: String,
+    val message: String,
+    val mode: ChoicePromptMode,
+    val items: List<ChoicePromptItem>,
+    val onConfirmIds: (List<String>) -> Unit,
+    val onDismiss: () -> Unit,
+  ) : PendingWebPrompt
+
+  data class Auth(
+    val title: String,
+    val message: String,
+    val hostOrRealm: String,
+    val isProxy: Boolean,
+    val isOnlyPassword: Boolean,
+    val previousFailed: Boolean,
+    val initialUsername: String,
+    val initialPassword: String,
+    val onConfirm: (username: String, password: String) -> Unit,
+    val onDismiss: () -> Unit,
+  ) : PendingWebPrompt
+
+  data class FilePicker(
+    val title: String,
+    val allowMultiple: Boolean,
+    val mimeTypes: List<String>,
+    val onSelectUris: (Context, List<Uri>) -> Unit,
+    val onDismiss: () -> Unit,
+  ) : PendingWebPrompt
+}
 
 /** Error categories mapped from GeckoView's WebRequestError and session lifecycle events. */
 enum class BrowserErrorCategory {
@@ -349,6 +424,17 @@ interface BrowserSessionCallbacks {
   fun onExternalAppUriRequested(uri: String) = Unit
 
   fun onPermissionPromptRequested(prompt: PendingPermissionPrompt) = Unit
+
+  fun onWebPromptRequested(prompt: PendingWebPrompt) = Unit
+
+  fun onFullScreenChanged(tabId: BrowserTabId, isFullScreen: Boolean) = Unit
+
+  fun onAndroidPermissionsRequested(
+    permissions: List<String>,
+    onResult: (granted: Boolean) -> Unit,
+  ) {
+    onResult(false)
+  }
 
   fun onXpiExtensionRequested(uri: String) = Unit
 

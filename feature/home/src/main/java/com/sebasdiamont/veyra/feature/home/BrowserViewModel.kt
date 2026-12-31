@@ -47,6 +47,7 @@ import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
 import com.sebasdiamont.veyra.core.engine.PendingExtensionInstallPrompt
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.core.engine.PermissionDecision
 import com.sebasdiamont.veyra.core.engine.PersistedTabSnapshot
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
@@ -81,6 +82,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 
@@ -95,6 +98,8 @@ private data class BrowserOverlayState(
   val contextMenuState: BrowserContextMenuState? = null,
   val textSelectionState: BrowserTextSelectionState? = null,
   val pendingPermissionPrompt: PendingPermissionPrompt? = null,
+  val pendingWebPrompt: PendingWebPrompt? = null,
+  val isPageFullScreen: Boolean = false,
 )
 
 private data class BrowserLibrarySlice(
@@ -157,6 +162,10 @@ class BrowserViewModel(
   private val wasTabLoading = mutableMapOf<BrowserTabId, Boolean>()
   private var sessionRestoreAttempted = false
   private var persistJob: Job? = null
+  private val persistMutex = Mutex()
+  private var lastPersistedGroups: List<TabGroupEntity>? = null
+  private var lastPersistedTabsById: Map<String, SavedTabEntity> = emptyMap()
+  private var fullScreenTabId: BrowserTabId? = null
 
   private val ownerUidFlow =
     authSessionProvider.sessionState
@@ -265,6 +274,131 @@ class BrowserViewModel(
       flowOf(BrowserExtensionSlice())
     }
 
+  val preferencesState: StateFlow<BrowserPreferences> =
+    preferencesFlow
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = BrowserPreferences(),
+      )
+
+  val tabsState: StateFlow<BrowserTabsUiSlice> =
+    combine(sessionManager.snapshot, sessionManager.thumbnailsVersion) { snapshot, tv ->
+      BrowserTabsUiSlice(
+        tabs = snapshot.tabs,
+        activeTabId = snapshot.activeTabId,
+        groups = snapshot.groups,
+        recentlyClosedTabs = snapshot.recentlyClosedTabs,
+        hasPreviousTabInStack = snapshot.hasPreviousTabInStack,
+        thumbnailsVersion = tv,
+      )
+    }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue =
+          BrowserTabsUiSlice(
+            tabs = sessionManager.snapshot.value.tabs,
+            activeTabId = sessionManager.snapshot.value.activeTabId,
+            groups = sessionManager.snapshot.value.groups,
+            recentlyClosedTabs = sessionManager.snapshot.value.recentlyClosedTabs,
+            hasPreviousTabInStack = sessionManager.snapshot.value.hasPreviousTabInStack,
+          ),
+      )
+
+  val activeTabState: StateFlow<com.sebasdiamont.veyra.core.engine.BrowserTabState?> =
+    sessionManager.snapshot
+      .map { it.activeTab }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = sessionManager.snapshot.value.activeTab,
+      )
+
+  val libraryState: StateFlow<BrowserLibraryUiSlice> =
+    librarySliceFlow
+      .map { lib ->
+        BrowserLibraryUiSlice(
+          activeOwnerUid = lib.ownerUid,
+          bookmarks = lib.bookmarks,
+          bookmarkFolders = lib.folders,
+          readingList = lib.readingList,
+          history = lib.history,
+        )
+      }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue =
+          BrowserLibraryUiSlice(
+            activeOwnerUid = authSessionProvider.sessionState.value.activeOwnerUid,
+          ),
+      )
+
+  val downloadsState: StateFlow<List<DownloadRecordEntity>> =
+    downloadsFlow
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
+      )
+
+  val sitePermissionsState: StateFlow<List<SitePermissionRecordEntity>> =
+    permissionsFlow
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
+      )
+
+  val translationLanguagesState: StateFlow<List<TranslationLanguageOption>> =
+    translationLanguagesFlow.asStateFlow()
+
+  val extensionsState: StateFlow<BrowserExtensionsUiSlice> =
+    extensionSliceFlow
+      .map { ext ->
+        BrowserExtensionsUiSlice(
+          extensions = ext.extensions,
+          pendingExtensionInstallPrompt = ext.pendingPrompt,
+          activeExtensionPopup = ext.activePopup,
+          extensionsBusy = ext.isBusy,
+        )
+      }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = BrowserExtensionsUiSlice(),
+      )
+
+  val overlayState: StateFlow<BrowserOverlaysUiSlice> =
+    combine(suggestionsFlow, overlayStateFlow, feedbackFlow) { sug, overlays, feedback ->
+      BrowserOverlaysUiSlice(
+        suggestions = sug,
+        readerState = overlays.readerState,
+        duplicateDownloadPrompt = overlays.duplicateDownloadPrompt,
+        contextMenuState = overlays.contextMenuState,
+        textSelectionState = overlays.textSelectionState,
+        pendingPermissionPrompt = overlays.pendingPermissionPrompt,
+        pendingWebPrompt = overlays.pendingWebPrompt,
+        isPageFullScreen = overlays.isPageFullScreen,
+        inputErrorMessage = feedback.inputErrorMessage,
+        noticeMessage = feedback.noticeMessage,
+      )
+    }
+      .distinctUntilChanged()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = BrowserOverlaysUiSlice(),
+      )
+
   val uiState: StateFlow<BrowserUiState> =
     combine(
       combine(sessionManager.snapshot, sessionManager.thumbnailsVersion) { snap, tv -> snap to tv },
@@ -301,6 +435,8 @@ class BrowserViewModel(
         contextMenuState = overlays.contextMenuState,
         textSelectionState = overlays.textSelectionState,
         pendingPermissionPrompt = overlays.pendingPermissionPrompt,
+        pendingWebPrompt = overlays.pendingWebPrompt,
+        isPageFullScreen = overlays.isPageFullScreen,
         inputErrorMessage = feedback.inputErrorMessage,
         noticeMessage = feedback.noticeMessage,
       )
@@ -778,6 +914,8 @@ class BrowserViewModel(
       mimeType = download.mimeType,
       totalBytes = download.contentLengthBytes,
       inputStream = download.inputStream,
+      requestHeaders = download.requestHeaders,
+      isPrivate = download.isPrivate,
     )
     noticeMessageFlow.value = "Descargando ${download.suggestedFileName}…"
   }
@@ -810,6 +948,54 @@ class BrowserViewModel(
 
   fun showPermissionPrompt(prompt: PendingPermissionPrompt) {
     overlayStateFlow.value = overlayStateFlow.value.copy(pendingPermissionPrompt = prompt)
+  }
+
+  fun showWebPrompt(prompt: PendingWebPrompt) {
+    val previous = overlayStateFlow.value.pendingWebPrompt
+    if (previous != null && previous !== prompt) {
+      cancelWebPrompt(previous)
+    }
+    overlayStateFlow.value = overlayStateFlow.value.copy(pendingWebPrompt = prompt)
+  }
+
+  fun dismissPendingWebPrompt() {
+    val prompt = overlayStateFlow.value.pendingWebPrompt ?: return
+    overlayStateFlow.value = overlayStateFlow.value.copy(pendingWebPrompt = null)
+    cancelWebPrompt(prompt)
+  }
+
+  fun clearResolvedWebPrompt() {
+    overlayStateFlow.value = overlayStateFlow.value.copy(pendingWebPrompt = null)
+  }
+
+  private fun cancelWebPrompt(prompt: PendingWebPrompt) {
+    when (prompt) {
+      is PendingWebPrompt.Alert -> prompt.onDismiss()
+      is PendingWebPrompt.Confirm -> prompt.onDecision(false)
+      is PendingWebPrompt.TextInput -> prompt.onDismiss()
+      is PendingWebPrompt.Choice -> prompt.onDismiss()
+      is PendingWebPrompt.Auth -> prompt.onDismiss()
+      is PendingWebPrompt.FilePicker -> prompt.onDismiss()
+    }
+  }
+
+  fun setFullScreen(tabId: BrowserTabId, fullScreen: Boolean) {
+    if (fullScreen) {
+      fullScreenTabId = tabId
+      overlayStateFlow.value = overlayStateFlow.value.copy(isPageFullScreen = true)
+    } else if (fullScreenTabId == null || fullScreenTabId == tabId) {
+      fullScreenTabId = null
+      overlayStateFlow.value = overlayStateFlow.value.copy(isPageFullScreen = false)
+    }
+  }
+
+  fun exitFullScreen() {
+    val targetTabId = fullScreenTabId ?: sessionManager.activeTab?.id
+    fullScreenTabId = null
+    overlayStateFlow.value = overlayStateFlow.value.copy(isPageFullScreen = false)
+    targetTabId?.let { id ->
+      sessionManager.getGeckoSessionOrNull(id)?.exitFullScreen()
+    }
   }
 
   fun answerPermissionPrompt(allow: Boolean, remember: Boolean) {
@@ -1227,39 +1413,71 @@ class BrowserViewModel(
 
   private fun persistSessionSnapshotInternal(immediate: Boolean): Job? {
     val repo = tabPersistenceRepository ?: return null
-    val groups = sessionManager.exportGroups()
-    val tabs = sessionManager.exportPersistableTabs()
     return viewModelScope.launch(ioDispatcher) {
       if (!immediate) delay(600L)
-      runCatching {
-        repo.saveSession(
-          groups =
-            groups.mapIndexed { idx, group ->
-              TabGroupEntity(
-                groupId = group.id.value,
-                name = group.name,
-                colorKey = group.color.name,
-                sortOrder = idx,
-                createdAtMillis = group.createdAtMillis,
-              )
-            },
-          tabs =
-            tabs.map { tab ->
-              SavedTabEntity(
-                tabId = tab.tabId,
-                url = tab.url,
-                title = tab.title,
-                groupId = tab.groupId,
-                sortOrder = tab.sortOrder,
-                isDesktopMode = tab.isDesktopMode,
-                isActive = tab.isActive,
-                sessionState = tab.sessionState,
-              )
-            },
-        )
+      persistMutex.withLock {
+        val (groups, tabs) =
+          withContext(Dispatchers.Main.immediate) {
+            sessionManager.exportGroups() to sessionManager.exportPersistableTabs()
+          }
+        val groupEntities =
+          groups.mapIndexed { idx, group ->
+            TabGroupEntity(
+              groupId = group.id.value,
+              name = group.name,
+              colorKey = group.color.name,
+              sortOrder = idx,
+              createdAtMillis = group.createdAtMillis,
+            )
+          }
+        val tabEntities =
+          tabs.map { tab ->
+            SavedTabEntity(
+              tabId = tab.tabId,
+              url = tab.url,
+              title = tab.title,
+              groupId = tab.groupId,
+              sortOrder = tab.sortOrder,
+              isDesktopMode = tab.isDesktopMode,
+              isActive = tab.isActive,
+              sessionState = tab.sessionState,
+            )
+          }
+        val groupsChanged = lastPersistedGroups != groupEntities
+        val currentTabIds = tabEntities.map { it.tabId }
+        val tabsRemoved = lastPersistedTabsById.keys.any { it !in currentTabIds }
+        val dirtyTabs =
+          tabEntities.filter { entity ->
+            val prev = lastPersistedTabsById[entity.tabId]
+            prev == null || !prev.matchesWithoutTimestamp(entity)
+          }
+        if (!groupsChanged && !tabsRemoved && dirtyTabs.isEmpty()) {
+          return@withLock
+        }
+        runCatching {
+          repo.syncSession(
+            groupsChanged = groupsChanged,
+            groups = groupEntities,
+            dirtyTabs = dirtyTabs,
+            activeTabIds = currentTabIds,
+          )
+        }.onSuccess {
+          lastPersistedGroups = groupEntities
+          lastPersistedTabsById = tabEntities.associateBy { it.tabId }
+        }
       }
     }
   }
+
+  private fun SavedTabEntity.matchesWithoutTimestamp(other: SavedTabEntity): Boolean =
+    tabId == other.tabId &&
+      url == other.url &&
+      title == other.title &&
+      groupId == other.groupId &&
+      sortOrder == other.sortOrder &&
+      isDesktopMode == other.isDesktopMode &&
+      isActive == other.isActive &&
+      sessionState == other.sessionState
 
   fun consumeAutoOpenRestoredBrowser() {
     _shouldAutoOpenRestoredBrowser.value = false

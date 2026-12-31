@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
 import com.sebasdiamont.veyra.core.data.local.DownloadStatus
 import com.sebasdiamont.veyra.core.data.repository.BrowserDownloadsRepository
@@ -137,6 +138,17 @@ class AndroidDownloadSinkFactory(
   }
 }
 
+data class RemoteDownloadStream(
+  val inputStream: InputStream,
+  val contentLengthBytes: Long = -1L,
+  val onClose: (() -> Unit)? = null,
+)
+
+private data class DownloadRequestContext(
+  val requestHeaders: Map<String, String>,
+  val isPrivate: Boolean,
+)
+
 /**
  * Real streaming download manager backed by Room + MediaStore/scoped storage.
  * Measures actual bytes transferred and rolling throughput (never simulated progress or speed).
@@ -147,15 +159,17 @@ class BrowserDownloadManager(
   private val scope: CoroutineScope,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val clockMillis: () -> Long = System::currentTimeMillis,
+  private val streamOpener: (suspend (sourceUrl: String, requestHeaders: Map<String, String>, isPrivate: Boolean) -> RemoteDownloadStream?)? = null,
 ) {
   val downloads: Flow<List<DownloadRecordEntity>> = repository.downloads
 
   private val activeJobs = ConcurrentHashMap<Long, Job>()
+  private val requestContexts = ConcurrentHashMap<Long, DownloadRequestContext>()
 
   suspend fun findDuplicateByUrl(sourceUrl: String): DownloadRecordEntity? =
     repository.findDuplicateByUrl(sourceUrl)
 
-  /** Starts a real download using [inputStream] from GeckoView `WebResponse` or HTTP fallback. */
+  /** Starts a real download using [inputStream] from GeckoView `WebResponse` or authenticated HTTP fallback. */
   fun enqueue(
     sourceUrl: String,
     fileName: String,
@@ -163,6 +177,8 @@ class BrowserDownloadManager(
     totalBytes: Long,
     inputStream: InputStream? = null,
     onStarted: (Long) -> Unit = {},
+    requestHeaders: Map<String, String> = emptyMap(),
+    isPrivate: Boolean = false,
   ) {
     scope.launch(ioDispatcher) {
       val now = clockMillis()
@@ -179,8 +195,9 @@ class BrowserDownloadManager(
             createdAtMillis = now,
           )
         )
+      requestContexts[id] = DownloadRequestContext(requestHeaders, isPrivate)
       onStarted(id)
-      val job = launchDownloadJob(id, sourceUrl, fileName, mimeType, totalBytes, inputStream)
+      val job = launchDownloadJob(id, sourceUrl, fileName, mimeType, totalBytes, inputStream, requestHeaders, isPrivate)
       activeJobs[id] = job
     }
   }
@@ -217,6 +234,7 @@ class BrowserDownloadManager(
           errorMessage = null,
         )
       )
+      val reqCtx = requestContexts[id]
       val job =
         launchDownloadJob(
           id = existing.id,
@@ -225,6 +243,8 @@ class BrowserDownloadManager(
           mimeType = existing.mimeType,
           totalBytes = existing.totalBytes,
           initialStream = null,
+          requestHeaders = reqCtx?.requestHeaders ?: emptyMap(),
+          isPrivate = reqCtx?.isPrivate ?: false,
         )
       activeJobs[id] = job
     }
@@ -232,6 +252,7 @@ class BrowserDownloadManager(
 
   fun delete(id: Long) {
     activeJobs.remove(id)?.cancel()
+    requestContexts.remove(id)
     scope.launch(ioDispatcher) {
       val existing = repository.getById(id)
       if (existing != null) {
@@ -254,29 +275,51 @@ class BrowserDownloadManager(
     mimeType: String?,
     totalBytes: Long,
     initialStream: InputStream?,
+    requestHeaders: Map<String, String> = emptyMap(),
+    isPrivate: Boolean = false,
   ): Job =
     scope.launch(ioDispatcher) {
       var sink: DownloadSink? = null
       var connection: HttpURLConnection? = null
+      var remoteStream: RemoteDownloadStream? = null
       var stream: InputStream? = initialStream
       var expectedTotal = totalBytes
       try {
         if (stream == null) {
-          connection =
-            (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
-              connectTimeout = 15_000
-              readTimeout = 30_000
-              instanceFollowRedirects = true
-              requestMethod = "GET"
+          remoteStream = streamOpener?.invoke(sourceUrl, requestHeaders, isPrivate)
+          if (remoteStream != null) {
+            stream = remoteStream.inputStream
+            if (expectedTotal <= 0L && remoteStream.contentLengthBytes > 0L) {
+              expectedTotal = remoteStream.contentLengthBytes
             }
-          val code = connection.responseCode
-          if (code !in 200..299) {
-            error("El servidor respondió con código HTTP $code.")
+          } else {
+            connection =
+              (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                requestHeaders.forEach { (key, value) ->
+                  if (key.isNotBlank() && value.isNotBlank()) {
+                    setRequestProperty(key, value)
+                  }
+                }
+                if (!isPrivate && requestHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                  val cookie = runCatching { CookieManager.getInstance()?.getCookie(sourceUrl) }.getOrNull()
+                  if (!cookie.isNullOrBlank()) {
+                    setRequestProperty("Cookie", cookie)
+                  }
+                }
+              }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+              error("El servidor respondió con código HTTP $code.")
+            }
+            if (expectedTotal <= 0L) {
+              expectedTotal = connection.contentLengthLong
+            }
+            stream = connection.inputStream
           }
-          if (expectedTotal <= 0L) {
-            expectedTotal = connection.contentLengthLong
-          }
-          stream = connection.inputStream
         }
 
         val activeSink = sinkFactory.create(fileName, mimeType).also { sink = it }
@@ -375,6 +418,7 @@ class BrowserDownloadManager(
       } finally {
         activeJobs.remove(id)
         runCatching { stream?.close() }
+        runCatching { remoteStream?.onClose?.invoke() }
         runCatching { connection?.disconnect() }
       }
     }

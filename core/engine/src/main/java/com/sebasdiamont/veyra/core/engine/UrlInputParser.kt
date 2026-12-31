@@ -261,6 +261,98 @@ class UrlInputParser(
       }.getOrDefault("")
     }
 
+    /**
+     * Extracts the decoded search query string when [url] represents a web search engine result
+     * page (e.g., Google, DuckDuckGo, Bing, Ecosia, Brave, Yahoo, Startpage, Yandex, or `/search`),
+     * or returns `null` for regular pages.
+     */
+    fun extractSearchQuery(url: String?): String? {
+      if (url.isNullOrBlank()) return null
+      val trimmed = url.trim()
+      if (trimmed.equals(ABOUT_BLANK, ignoreCase = true)) return null
+      return runCatching {
+        val uri = URI(trimmed)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return@runCatching null
+        val host = uri.host?.removePrefix("www.")?.lowercase(Locale.ROOT).orEmpty()
+        val path = uri.rawPath.orEmpty().lowercase(Locale.ROOT)
+        val rawQuery = uri.rawQuery ?: return@runCatching null
+
+        val candidateParamKeys: List<String> =
+          when {
+            host == "google.com" || host.startsWith("google.") || host.contains(".google.") ->
+              if (path.startsWith("/search") || path == "/") listOf("q") else emptyList()
+            host == "duckduckgo.com" || host.endsWith(".duckduckgo.com") ->
+              if (path.isEmpty() || path == "/" || path.startsWith("/html") || path.startsWith("/lite")) {
+                listOf("q")
+              } else {
+                emptyList()
+              }
+            host == "bing.com" || host.endsWith(".bing.com") ->
+              if (path.startsWith("/search")) listOf("q") else emptyList()
+            host == "ecosia.org" || host.endsWith(".ecosia.org") ->
+              if (path.startsWith("/search")) listOf("q") else emptyList()
+            host == "search.brave.com" ->
+              if (path.startsWith("/search")) listOf("q") else emptyList()
+            host == "search.yahoo.com" || host.endsWith(".search.yahoo.com") ->
+              if (path.startsWith("/search")) listOf("p", "q") else emptyList()
+            host == "startpage.com" || host.endsWith(".startpage.com") ->
+              if (path.startsWith("/sp/search") || path.startsWith("/do/search")) {
+                listOf("query", "q")
+              } else {
+                emptyList()
+              }
+            host == "yandex.com" || host == "yandex.ru" || host.startsWith("yandex.") ->
+              if (path.startsWith("/search")) listOf("text", "q") else emptyList()
+            path.endsWith("/search") || path.startsWith("/search/") ->
+              listOf("q", "query", "term", "search_query")
+            else -> emptyList()
+          }
+
+        if (candidateParamKeys.isEmpty()) return@runCatching null
+
+        val params =
+          rawQuery.split('&').mapNotNull { pair ->
+            if (pair.isEmpty()) return@mapNotNull null
+            val eqIdx = pair.indexOf('=')
+            val rawKey = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
+            val rawVal = if (eqIdx >= 0) pair.substring(eqIdx + 1) else ""
+            val decodedKey =
+              java.net.URLDecoder.decode(rawKey, java.nio.charset.StandardCharsets.UTF_8.name())
+                .lowercase(Locale.ROOT)
+            val decodedVal =
+              java.net.URLDecoder.decode(rawVal, java.nio.charset.StandardCharsets.UTF_8.name())
+            decodedKey to decodedVal
+          }
+
+        for (key in candidateParamKeys) {
+          val match = params.firstOrNull { it.first == key }?.second?.trim()
+          if (!match.isNullOrBlank()) return@runCatching match
+        }
+        null
+      }.getOrNull()
+    }
+
+    /**
+     * Formats [rawUrl] for display in the collapsed omnibox: returns the human-readable search
+     * term for search result pages so queries are never collapsed to `google.com/search`, and
+     * returns `domain/path` (without scheme or `www.`) for regular web pages.
+     */
+    fun formatOmniboxDisplayText(rawUrl: String): String {
+      val trimmed = rawUrl.trim()
+      if (trimmed.isBlank() || trimmed.equals(ABOUT_BLANK, ignoreCase = true)) return ""
+      extractSearchQuery(trimmed)?.let { query ->
+        return query
+      }
+      val parsed = runCatching { URI(trimmed) }.getOrNull()
+      val host = parsed?.host?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+      if (host != null) {
+        val path = parsed.rawPath?.takeIf { it.isNotBlank() && it != "/" }.orEmpty()
+        return "$host$path"
+      }
+      return trimmed.removePrefix("https://").removePrefix("http://")
+    }
+
     const val ABOUT_SRCDOC: String = "about:srcdoc"
     private val TRUSTED_AUTH_HOSTS =
       setOf(

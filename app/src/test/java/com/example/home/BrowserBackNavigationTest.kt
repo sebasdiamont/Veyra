@@ -85,6 +85,44 @@ class BrowserBackNavigationTest {
   }
 
   @Test
+  fun `web prompts and fullscreen respect strict back priority order`() {
+    assertEquals(
+      BrowserBackAction.DISMISS_WEB_PROMPT,
+      resolveBrowserBackAction(
+        BrowserBackSnapshot(
+          hasWebPrompt = true,
+          hasContextMenu = true,
+          isFullScreen = true,
+          canGoBackInTabOrStack = true,
+        )
+      ),
+    )
+    assertEquals(
+      BrowserBackAction.DISMISS_SECURITY_DIALOG,
+      resolveBrowserBackAction(
+        BrowserBackSnapshot(
+          showSecurityDialog = true,
+          isFullScreen = true,
+          canGoBackInTabOrStack = true,
+        )
+      ),
+    )
+    assertEquals(
+      BrowserBackAction.EXIT_FULLSCREEN,
+      resolveBrowserBackAction(
+        BrowserBackSnapshot(
+          isFullScreen = true,
+          showTranslationBar = true,
+          isReaderOpen = true,
+          showFindBar = true,
+          isOmniboxFocused = true,
+          canGoBackInTabOrStack = true,
+        )
+      ),
+    )
+  }
+
+  @Test
   fun `navigates home only when no overlays and no tab or stack history remain`() {
     assertEquals(
       BrowserBackAction.GO_BACK_IN_TAB_OR_STACK,

@@ -21,9 +21,37 @@ interface BookmarkDao {
     WHERE isDeleted = 0
       AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
     ORDER BY updatedAtMillis DESC
+    LIMIT 200
     """
   )
   fun observeForOwner(ownerUid: String?): Flow<List<BookmarkEntity>>
+
+  @Query(
+    """
+    SELECT * FROM bookmarks
+    WHERE isDeleted = 0
+      AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+    ORDER BY updatedAtMillis DESC
+    LIMIT :limit OFFSET :offset
+    """
+  )
+  fun observeForOwnerPaged(ownerUid: String?, limit: Int, offset: Int): Flow<List<BookmarkEntity>>
+
+  @Query(
+    """
+    SELECT * FROM bookmarks
+    WHERE isDeleted = 0
+      AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+      AND (title LIKE '%' || :escapedQuery || '%' ESCAPE '\' OR url LIKE '%' || :escapedQuery || '%' ESCAPE '\')
+    ORDER BY updatedAtMillis DESC
+    LIMIT :limit
+    """
+  )
+  fun searchForOwner(
+    ownerUid: String?,
+    escapedQuery: String,
+    limit: Int = DEFAULT_QUERY_LIMIT,
+  ): Flow<List<BookmarkEntity>>
 
   @Query(
     """
@@ -195,9 +223,37 @@ interface HistoryDao {
     WHERE isDeleted = 0
       AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
     ORDER BY visitedAtMillis DESC
+    LIMIT 200
     """
   )
   fun observeForOwner(ownerUid: String?): Flow<List<HistoryEntryEntity>>
+
+  @Query(
+    """
+    SELECT * FROM history_entries
+    WHERE isDeleted = 0
+      AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+    ORDER BY visitedAtMillis DESC
+    LIMIT :limit OFFSET :offset
+    """
+  )
+  fun observeForOwnerPaged(ownerUid: String?, limit: Int, offset: Int): Flow<List<HistoryEntryEntity>>
+
+  @Query(
+    """
+    SELECT * FROM history_entries
+    WHERE isDeleted = 0
+      AND ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+      AND (title LIKE '%' || :escapedQuery || '%' ESCAPE '\' OR url LIKE '%' || :escapedQuery || '%' ESCAPE '\')
+    ORDER BY visitedAtMillis DESC
+    LIMIT :limit
+    """
+  )
+  fun searchForOwner(
+    ownerUid: String?,
+    escapedQuery: String,
+    limit: Int = DEFAULT_QUERY_LIMIT,
+  ): Flow<List<HistoryEntryEntity>>
 
   @Query(
     """
@@ -363,6 +419,7 @@ interface BookmarkFolderDao {
     SELECT * FROM bookmark_folders
     WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
     ORDER BY name COLLATE NOCASE ASC
+    LIMIT 200
     """
   )
   fun observeForOwner(ownerUid: String?): Flow<List<BookmarkFolderEntity>>
@@ -381,9 +438,25 @@ interface ReadingListDao {
     SELECT * FROM reading_list
     WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
     ORDER BY isRead ASC, savedAtMillis DESC
+    LIMIT 200
     """
   )
   fun observeForOwner(ownerUid: String?): Flow<List<ReadingListItemEntity>>
+
+  @Query(
+    """
+    SELECT * FROM reading_list
+    WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+      AND (title LIKE '%' || :escapedQuery || '%' ESCAPE '\' OR url LIKE '%' || :escapedQuery || '%' ESCAPE '\')
+    ORDER BY isRead ASC, savedAtMillis DESC
+    LIMIT :limit
+    """
+  )
+  fun searchForOwner(
+    ownerUid: String?,
+    escapedQuery: String,
+    limit: Int = DEFAULT_QUERY_LIMIT,
+  ): Flow<List<ReadingListItemEntity>>
 
   @Query(
     """
@@ -443,8 +516,39 @@ interface SavedTabDao {
   @Query("DELETE FROM saved_tabs")
   suspend fun clearTabs()
 
+  @Query("DELETE FROM saved_tabs WHERE tabId NOT IN (:activeTabIds)")
+  suspend fun deleteTabsNotIn(activeTabIds: List<String>)
+
   @Query("DELETE FROM tab_groups")
   suspend fun clearGroups()
+
+  @Query("DELETE FROM tab_groups WHERE groupId NOT IN (:activeGroupIds)")
+  suspend fun deleteGroupsNotIn(activeGroupIds: List<String>)
+
+  @Transaction
+  suspend fun syncSession(
+    groupsChanged: Boolean,
+    groups: List<TabGroupEntity>,
+    dirtyTabs: List<SavedTabEntity>,
+    activeTabIds: List<String>,
+  ) {
+    if (groupsChanged) {
+      if (groups.isEmpty()) {
+        clearGroups()
+      } else {
+        deleteGroupsNotIn(groups.map { it.groupId })
+        upsertGroups(groups)
+      }
+    }
+    if (activeTabIds.isEmpty()) {
+      clearTabs()
+    } else {
+      deleteTabsNotIn(activeTabIds)
+      if (dirtyTabs.isNotEmpty()) {
+        upsertTabs(dirtyTabs)
+      }
+    }
+  }
 
   @Transaction
   suspend fun replaceSession(groups: List<TabGroupEntity>, tabs: List<SavedTabEntity>) {
@@ -454,6 +558,8 @@ interface SavedTabDao {
     if (tabs.isNotEmpty()) upsertTabs(tabs)
   }
 }
+
+private const val DEFAULT_QUERY_LIMIT = 200
 
 @Dao
 interface SitePermissionDao {

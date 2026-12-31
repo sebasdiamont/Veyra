@@ -145,4 +145,37 @@ class UrlInputParserTest {
     assertFalse(UrlInputParser.isAllowedNavigationUri(""))
     assertFalse(UrlInputParser.isAllowedNavigationUri("about:credits"))
   }
+
+  @Test
+  fun `extractSearchQuery and formatOmniboxDisplayText preserve search terms instead of collapsing to search path`() {
+    assertEquals(
+      "lector omnisciente cap 1",
+      UrlInputParser.extractSearchQuery("https://www.google.com/search?q=lector+omnisciente+cap+1&ie=UTF-8"),
+    )
+    assertEquals(
+      "lector omnisciente cap 1",
+      UrlInputParser.formatOmniboxDisplayText("https://www.google.com/search?q=lector+omnisciente+cap+1&ie=UTF-8"),
+    )
+    assertEquals(
+      "kotlin coroutines",
+      UrlInputParser.formatOmniboxDisplayText("https://duckduckgo.com/?q=kotlin%20coroutines&ia=web"),
+    )
+    assertEquals(
+      "geckoview android",
+      UrlInputParser.formatOmniboxDisplayText("https://www.bing.com/search?q=geckoview+android"),
+    )
+    assertEquals(
+      "privacy browser",
+      UrlInputParser.formatOmniboxDisplayText("https://www.ecosia.org/search?q=privacy+browser"),
+    )
+    assertEquals(
+      null,
+      UrlInputParser.extractSearchQuery("https://developer.android.com/compose?hl=es"),
+    )
+    assertEquals(
+      "developer.android.com/compose",
+      UrlInputParser.formatOmniboxDisplayText("https://developer.android.com/compose?hl=es"),
+    )
+    assertEquals("", UrlInputParser.formatOmniboxDisplayText("about:blank"))
+  }
 }

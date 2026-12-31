@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -27,6 +28,7 @@ import androidx.navigation.compose.rememberNavController
 import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
 import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
 import com.sebasdiamont.veyra.core.data.local.ReadingListItemEntity
+import com.sebasdiamont.veyra.core.data.local.SitePermissionRecordEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
 import com.sebasdiamont.veyra.core.data.preferences.HomeShortcutItem
@@ -35,12 +37,18 @@ import com.sebasdiamont.veyra.core.data.preferences.ToolbarZone
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
+import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.TrackingProtectionMode
+import com.sebasdiamont.veyra.core.engine.TranslationLanguageOption
 import com.sebasdiamont.veyra.feature.home.AccountScreen
+import com.sebasdiamont.veyra.feature.home.BrowserExtensionsUiSlice
+import com.sebasdiamont.veyra.feature.home.BrowserLibraryUiSlice
 import com.sebasdiamont.veyra.feature.home.BrowserScreen
 import com.sebasdiamont.veyra.feature.home.BrowserTabsOverviewSheet
+import com.sebasdiamont.veyra.feature.home.BrowserTabsUiSlice
 import com.sebasdiamont.veyra.feature.home.BrowserUiState
 import com.sebasdiamont.veyra.feature.home.ClearDataRange
 import com.sebasdiamont.veyra.feature.home.DownloadsScreen
@@ -51,6 +59,7 @@ import com.sebasdiamont.veyra.feature.home.HomeUiState
 import com.sebasdiamont.veyra.feature.home.LibraryScreen
 import com.sebasdiamont.veyra.feature.home.PrivacyScreen
 import com.sebasdiamont.veyra.feature.home.SettingsScreen
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import org.mozilla.geckoview.GeckoSession
 
@@ -75,7 +84,14 @@ import org.mozilla.geckoview.GeckoSession
 @Composable
 fun VeyraNavHost(
   uiState: HomeUiState,
-  browserUiState: BrowserUiState,
+  preferencesFlow: StateFlow<BrowserPreferences>,
+  tabsFlow: StateFlow<BrowserTabsUiSlice>,
+  libraryFlow: StateFlow<BrowserLibraryUiSlice>,
+  downloadsFlow: StateFlow<List<DownloadRecordEntity>>,
+  sitePermissionsFlow: StateFlow<List<SitePermissionRecordEntity>>,
+  translationLanguagesFlow: StateFlow<List<TranslationLanguageOption>>,
+  extensionsFlow: StateFlow<BrowserExtensionsUiSlice>,
+  browserUiStateFlow: StateFlow<BrowserUiState>,
   themeMode: VeyraThemeMode,
   animationsEnabled: Boolean = true,
   onPrewarmSession: () -> Unit = {},
@@ -159,6 +175,10 @@ fun VeyraNavHost(
   onDismissContextMenu: () -> Unit = {},
   onDismissTextSelection: () -> Unit = {},
   onAnswerPermissionPrompt: (Boolean, Boolean) -> Unit = { _, _ -> },
+  onDismissWebPrompt: () -> Unit = {},
+  onClearResolvedWebPrompt: () -> Unit = {},
+  onLaunchFilePicker: (PendingWebPrompt.FilePicker) -> Unit = {},
+  onExitFullScreen: () -> Unit = {},
   onCancelDownload: (Long) -> Unit = {},
   onRetryDownload: (Long) -> Unit = {},
   onDeleteDownload: (Long) -> Unit = {},
@@ -185,6 +205,8 @@ fun VeyraNavHost(
   modifier: Modifier = Modifier,
   navController: NavHostController = rememberNavController(),
 ) {
+  val prefs by preferencesFlow.collectAsStateWithLifecycle()
+
   val navigateToBrowser = {
     navController.navigate(BrowserRoute) { launchSingleTop = true }
   }
@@ -197,7 +219,7 @@ fun VeyraNavHost(
       }
     }
   }
-  val useMotion = animationsEnabled && !browserUiState.preferences.ultraOptimizationEnabled
+  val useMotion = animationsEnabled && !prefs.ultraOptimizationEnabled
 
   NavHost(
     navController = navController,
@@ -217,6 +239,9 @@ fun VeyraNavHost(
     },
   ) {
     composable<HomeRoute> {
+      val tabsSlice by tabsFlow.collectAsStateWithLifecycle()
+      val librarySlice by libraryFlow.collectAsStateWithLifecycle()
+      val extensionsSlice by extensionsFlow.collectAsStateWithLifecycle()
       var showHomeTabsSheet by remember { mutableStateOf(false) }
 
       Box(modifier = Modifier.fillMaxSize()) {
@@ -232,16 +257,15 @@ fun VeyraNavHost(
           onReopenClaimPrompt = onReopenClaimPrompt,
           onDismissAuthError = onDismissAuthError,
           onDismissAuthNotice = onDismissAuthNotice,
-          openTabCount = browserUiState.tabCount,
+          openTabCount = tabsSlice.tabCount,
           searchEngineName =
-            com.sebasdiamont.veyra.core.engine.SearchEngineConfig.fromKey(
-                browserUiState.preferences.searchEngineKey,
-                browserUiState.preferences.customSearchTemplate,
-              )
-              .name,
-          bookmarks = browserUiState.bookmarks,
-          preferences = browserUiState.preferences,
-          extensionCount = browserUiState.extensions.count { it.enabled },
+            remember(prefs.searchEngineKey, prefs.customSearchTemplate) {
+              SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate).name
+            },
+          bookmarks = librarySlice.bookmarks,
+          preferences = prefs,
+          extensionCount =
+            remember(extensionsSlice.extensions) { extensionsSlice.extensions.count { it.enabled } },
           onOpenBookmark = { bm ->
             onOpenBookmark(bm)
             navigateToBrowser()
@@ -274,15 +298,15 @@ fun VeyraNavHost(
 
         if (showHomeTabsSheet) {
           BrowserTabsOverviewSheet(
-            tabs = browserUiState.tabs,
-            activeTabId = browserUiState.activeTabId,
-            groups = browserUiState.groups,
-            canRestoreClosedTab = browserUiState.recentlyClosedTabs.isNotEmpty(),
-            thumbnailsVersion = browserUiState.thumbnailsVersion,
-            gridColumns = browserUiState.preferences.tabGridColumns,
-            showSearchBar = browserUiState.preferences.showTabSearchBar,
-            controlsAtBottom = browserUiState.preferences.tabSwitcherControlsBottom,
-            ultraOptimizationEnabled = browserUiState.preferences.ultraOptimizationEnabled,
+            tabs = tabsSlice.tabs,
+            activeTabId = tabsSlice.activeTabId,
+            groups = tabsSlice.groups,
+            canRestoreClosedTab = tabsSlice.recentlyClosedTabs.isNotEmpty(),
+            thumbnailsVersion = tabsSlice.thumbnailsVersion,
+            gridColumns = prefs.tabGridColumns,
+            showSearchBar = prefs.showTabSearchBar,
+            controlsAtBottom = prefs.tabSwitcherControlsBottom,
+            ultraOptimizationEnabled = prefs.ultraOptimizationEnabled,
             onUpdateTabViewPrefs = onUpdateTabSwitcherPrefs,
             thumbnailProvider = thumbnailProvider,
             onSelectTab = { id ->
@@ -310,6 +334,7 @@ fun VeyraNavHost(
     }
 
     composable<BrowserRoute> {
+      val browserUiState by browserUiStateFlow.collectAsStateWithLifecycle()
       BrowserScreen(
         uiState = browserUiState,
         animationsEnabled = useMotion,
@@ -359,6 +384,10 @@ fun VeyraNavHost(
         onDismissContextMenu = onDismissContextMenu,
         onDismissTextSelection = onDismissTextSelection,
         onAnswerPermissionPrompt = onAnswerPermissionPrompt,
+        onDismissWebPrompt = onDismissWebPrompt,
+        onClearResolvedWebPrompt = onClearResolvedWebPrompt,
+        onLaunchFilePicker = onLaunchFilePicker,
+        onExitFullScreen = onExitFullScreen,
         onCopyText = onCopyText,
         onShareText = onShareText,
         onOpenExternalApp = onOpenExternalApp,
@@ -390,8 +419,19 @@ fun VeyraNavHost(
     }
 
     composable<LibraryRoute> {
+      val librarySlice by libraryFlow.collectAsStateWithLifecycle()
+      val libraryUiState =
+        remember(librarySlice) {
+          BrowserUiState(
+            activeOwnerUid = librarySlice.activeOwnerUid,
+            bookmarks = librarySlice.bookmarks,
+            bookmarkFolders = librarySlice.bookmarkFolders,
+            readingList = librarySlice.readingList,
+            history = librarySlice.history,
+          )
+        }
       LibraryScreen(
-        uiState = browserUiState,
+        uiState = libraryUiState,
         onNavigateBack = { navController.popBackStack() },
         onOpenBookmark = { bm ->
           onOpenBookmark(bm)
@@ -416,8 +456,9 @@ fun VeyraNavHost(
     }
 
     composable<DownloadsRoute> {
+      val downloads by downloadsFlow.collectAsStateWithLifecycle()
       DownloadsScreen(
-        downloads = browserUiState.downloads,
+        downloads = downloads,
         onNavigateBack = { navController.popBackStack() },
         onOpenFile = onOpenDownloadedFile,
         onShareFile = onShareDownloadedFile,
@@ -432,10 +473,12 @@ fun VeyraNavHost(
     }
 
     composable<PrivacyRoute> {
+      val sitePermissions by sitePermissionsFlow.collectAsStateWithLifecycle()
+      val tabsSlice by tabsFlow.collectAsStateWithLifecycle()
       PrivacyScreen(
-        preferences = browserUiState.preferences,
-        sitePermissions = browserUiState.sitePermissions,
-        privateTabCount = browserUiState.privateTabCount,
+        preferences = prefs,
+        sitePermissions = sitePermissions,
+        privateTabCount = tabsSlice.privateTabCount,
         onNavigateBack = { navController.popBackStack() },
         onOpenPrivateTab = {
           onNewTab(true, null)
@@ -457,10 +500,12 @@ fun VeyraNavHost(
       popEnterTransition = { if (useMotion) fadeIn(tween(80)) else EnterTransition.None },
       popExitTransition = { if (useMotion) fadeOut(tween(70)) else ExitTransition.None },
     ) {
+      val translationLanguages by translationLanguagesFlow.collectAsStateWithLifecycle()
+      val extensionsSlice by extensionsFlow.collectAsStateWithLifecycle()
       SettingsScreen(
-        preferences = browserUiState.preferences,
-        translationLanguages = browserUiState.translationLanguages,
-        extensionCount = browserUiState.extensions.size,
+        preferences = prefs,
+        translationLanguages = translationLanguages,
+        extensionCount = extensionsSlice.extensions.size,
         onUpdatePreferences = onUpdatePreferences,
         onToggleUltraOptimization = { enabled ->
           if (onToggleUltraOptimization != null) onToggleUltraOptimization(enabled)
@@ -478,12 +523,13 @@ fun VeyraNavHost(
     }
 
     composable<ExtensionsRoute> {
+      val extensionsSlice by extensionsFlow.collectAsStateWithLifecycle()
       ExtensionsScreen(
-        extensions = browserUiState.extensions,
-        developerMode = browserUiState.preferences.extensionsDeveloperMode,
-        isBusy = browserUiState.extensionsBusy,
-        pendingInstallPrompt = browserUiState.pendingExtensionInstallPrompt,
-        activePopup = browserUiState.activeExtensionPopup,
+        extensions = extensionsSlice.extensions,
+        developerMode = prefs.extensionsDeveloperMode,
+        isBusy = extensionsSlice.extensionsBusy,
+        pendingInstallPrompt = extensionsSlice.pendingExtensionInstallPrompt,
+        activePopup = extensionsSlice.activeExtensionPopup,
         onNavigateBack = { navController.popBackStack() },
         onRefresh = onRefreshExtensions,
         onToggleDeveloperMode = { enabled ->
@@ -530,8 +576,9 @@ fun VeyraNavHost(
     }
 
     composable<HistoryRoute> {
+      val librarySlice by libraryFlow.collectAsStateWithLifecycle()
       HistoryScreen(
-        history = browserUiState.history,
+        history = librarySlice.history,
         onNavigateBack = { navController.popBackStack() },
         onOpenUrl = { url ->
           onSubmitBrowserInput(url)

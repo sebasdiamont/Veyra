@@ -1,8 +1,10 @@
 package com.example.di
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import com.sebasdiamont.veyra.core.data.downloads.AndroidDownloadSinkFactory
 import com.sebasdiamont.veyra.core.data.downloads.BrowserDownloadManager
+import com.sebasdiamont.veyra.core.data.downloads.RemoteDownloadStream
 import com.sebasdiamont.veyra.core.data.local.VeyraDatabase
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferencesStore
@@ -27,6 +29,7 @@ import com.sebasdiamont.veyra.core.engine.GeckoWebExtensionManager
 import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.core.engine.PermissionDecision
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TextSelectionTarget
@@ -39,6 +42,7 @@ import com.sebasdiamont.veyra.core.sync.ConnectivityMonitor
 import com.sebasdiamont.veyra.core.sync.FirebaseCloudSyncGateway
 import com.sebasdiamont.veyra.core.sync.UnconfiguredCloudSyncGateway
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +51,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.mozilla.geckoview.GeckoWebExecutor
+import org.mozilla.geckoview.WebRequest
+import org.mozilla.geckoview.WebResponse
 
 /** Events emitted synchronously by GeckoView delegates and consumed by the UI layer. */
 sealed interface BrowserEngineEvent {
@@ -65,6 +74,18 @@ sealed interface BrowserEngineEvent {
   data class ExternalAppUriRequested(val uri: String) : BrowserEngineEvent
 
   data class PermissionPromptRequested(val prompt: PendingPermissionPrompt) : BrowserEngineEvent
+
+  data class WebPromptRequested(val prompt: PendingWebPrompt) : BrowserEngineEvent
+
+  data class FullScreenChanged(
+    val tabId: BrowserTabId,
+    val isFullScreen: Boolean,
+  ) : BrowserEngineEvent
+
+  data class AndroidPermissionsRequested(
+    val permissions: List<String>,
+    val onResult: (granted: Boolean) -> Unit,
+  ) : BrowserEngineEvent
 
   data class XpiExtensionRequested(val uri: String) : BrowserEngineEvent
 }
@@ -112,6 +133,27 @@ class VeyraAppContainer(context: Context) {
 
       override fun onPermissionPromptRequested(prompt: PendingPermissionPrompt) {
         _browserEvents.tryEmit(BrowserEngineEvent.PermissionPromptRequested(prompt))
+      }
+
+      override fun onWebPromptRequested(prompt: PendingWebPrompt) {
+        _browserEvents.tryEmit(BrowserEngineEvent.WebPromptRequested(prompt))
+      }
+
+      override fun onFullScreenChanged(tabId: BrowserTabId, isFullScreen: Boolean) {
+        _browserEvents.tryEmit(BrowserEngineEvent.FullScreenChanged(tabId, isFullScreen))
+      }
+
+      override fun onAndroidPermissionsRequested(
+        permissions: List<String>,
+        onResult: (granted: Boolean) -> Unit,
+      ) {
+        if (
+          !_browserEvents.tryEmit(
+            BrowserEngineEvent.AndroidPermissionsRequested(permissions, onResult)
+          )
+        ) {
+          onResult(false)
+        }
       }
 
       override fun onXpiExtensionRequested(uri: String) {
@@ -208,6 +250,9 @@ class VeyraAppContainer(context: Context) {
       repository = downloadsRepository,
       sinkFactory = AndroidDownloadSinkFactory(appContext),
       scope = applicationScope,
+      streamOpener = { sourceUrl, requestHeaders, isPrivate ->
+        openGeckoAuthenticatedStream(sourceUrl, requestHeaders, isPrivate)
+      },
     )
   }
 
@@ -287,7 +332,9 @@ class VeyraAppContainer(context: Context) {
           lastUltraEnabled = prefs.ultraOptimizationEnabled
           geckoRuntimeProvider.applyUltraOptimization(prefs.ultraOptimizationEnabled)
           if (prefs.ultraOptimizationEnabled && !wasEnabled) {
-            browserSessionManager.hibernateBackgroundTabs()
+            withContext(Dispatchers.Main.immediate) {
+              browserSessionManager.hibernateBackgroundTabs()
+            }
           }
         }
         if (prefs.trackingProtectionMode != lastTrackingMode) {
@@ -325,5 +372,80 @@ class VeyraAppContainer(context: Context) {
     }
     isForegroundFlow.value = inForeground
     browserSessionManager.setAppInForeground(inForeground)
+  }
+
+  @Suppress("DEPRECATION")
+  fun onTrimMemory(level: Int) {
+    val keepThumbnails =
+      when {
+        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+          level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0
+        level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+          level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 2
+        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+          level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 4
+        else -> return
+      }
+    browserSessionManager.trimThumbnails(keepCount = keepThumbnails)
+    if (keepThumbnails <= 2) {
+      applicationScope.launch(Dispatchers.Main.immediate) {
+        browserSessionManager.hibernateBackgroundTabs()
+      }
+    }
+  }
+
+  private suspend fun openGeckoAuthenticatedStream(
+    sourceUrl: String,
+    requestHeaders: Map<String, String>,
+    isPrivate: Boolean,
+  ): RemoteDownloadStream? {
+    val runtime = geckoRuntimeProvider.currentRuntimeOrNull() ?: return null
+    val request =
+      WebRequest.Builder(sourceUrl)
+        .apply {
+          requestHeaders.forEach { (key, value) ->
+            if (!key.equals("Host", ignoreCase = true) &&
+              !key.equals("Content-Length", ignoreCase = true)
+            ) {
+              header(key, value)
+            }
+          }
+        }
+        .build()
+    val flags =
+      if (isPrivate) GeckoWebExecutor.FETCH_FLAGS_PRIVATE
+      else GeckoWebExecutor.FETCH_FLAGS_NONE
+    val deferred = CompletableDeferred<WebResponse?>()
+    withContext(Dispatchers.Main.immediate) {
+      runCatching {
+        GeckoWebExecutor(runtime).fetch(request, flags).accept(
+          { response -> deferred.complete(response) },
+          { error ->
+            deferred.completeExceptionally(error ?: IllegalStateException("GeckoWebExecutor fetch failed"))
+          },
+        )
+      }.onFailure { err ->
+        deferred.completeExceptionally(err)
+      }
+    }
+    val response = withTimeoutOrNull(30_000L) { runCatching { deferred.await() }.getOrNull() }
+      ?: return null
+    val body = response.body ?: return null
+    if (response.statusCode >= 400) {
+      runCatching { body.close() }
+      return null
+    }
+    val length =
+      response.headers.entries
+        .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
+        ?.value
+        ?.trim()
+        ?.toLongOrNull()
+        ?: -1L
+    return RemoteDownloadStream(
+      inputStream = body,
+      contentLengthBytes = length,
+      onClose = { runCatching { body.close() } },
+    )
   }
 }

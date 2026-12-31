@@ -571,6 +571,89 @@ class BrowserViewModelTest {
     assertEquals(7L, deletedBookmarkId)
   }
 
+  @Test
+  fun `scoped flows expose web prompts and fullscreen and persist only dirty tabs after delay`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db = buildInMemoryDatabase(context)
+      try {
+        val handles = mutableMapOf<BrowserTabId, FakeTabSessionHandle>()
+        val manager = BrowserSessionManager(sessionFactory = fakeSessionFactory(handles))
+        val tabPersistenceRepo =
+          com.sebasdiamont.veyra.core.data.repository.BrowserTabPersistenceRepository(
+            db.savedTabDao()
+          )
+        val viewModel =
+          BrowserViewModel(
+            sessionManager = manager,
+            localBrowserRepository = RoomLocalBrowserRepository(db.bookmarkDao(), db.historyDao()),
+            authSessionProvider = FakeAuthSessionProvider(),
+            ioDispatcher = testDispatcher,
+            tabPersistenceRepository = tabPersistenceRepo,
+          )
+        val overlayJob = launch { viewModel.overlayState.collect {} }
+        val tabsJob = launch { viewModel.tabsState.collect {} }
+
+        // Web prompt dismissal invokes prompt callback and clears scoped overlayState
+        var dismissed = false
+        viewModel.showWebPrompt(
+          com.sebasdiamont.veyra.core.engine.PendingWebPrompt.Alert(
+            title = "Aviso",
+            message = "Hola",
+            onDismiss = { dismissed = true },
+          )
+        )
+        advanceUntilIdle()
+        assertNotNull(viewModel.overlayState.value.pendingWebPrompt)
+
+        viewModel.dismissPendingWebPrompt()
+        advanceUntilIdle()
+        assertTrue(dismissed)
+        assertNull(viewModel.overlayState.value.pendingWebPrompt)
+
+        // Fullscreen toggles overlayState.isPageFullScreen per tab
+        assertTrue(viewModel.submitInput("https://first.veyra.dev"))
+        advanceUntilIdle()
+        val firstTabId = viewModel.tabsState.value.activeTabId!!
+        viewModel.setFullScreen(firstTabId, true)
+        advanceUntilIdle()
+        assertTrue(viewModel.overlayState.value.isPageFullScreen)
+        viewModel.exitFullScreen()
+        advanceUntilIdle()
+        assertFalse(viewModel.overlayState.value.isPageFullScreen)
+
+        // Open a second tab and persist immediately as baseline
+        viewModel.openNewTab("https://second.veyra.dev")
+        advanceUntilIdle()
+        val secondTabId = viewModel.tabsState.value.activeTabId!!
+        viewModel.persistSessionNow()
+        advanceUntilIdle()
+        val baselineTabs = db.savedTabDao().getAllTabs().associateBy { it.tabId }
+        assertEquals(2, baselineTabs.size)
+        val originalFirstUpdatedAt = baselineTabs.getValue(firstTabId.value).updatedAtMillis
+
+        // Update only second tab and trigger immediate persist again: first tab row stays untouched
+        handles.getValue(secondTabId).emit(
+          url = "https://second.veyra.dev/chapter-2",
+          title = "Cap 2",
+          isLoading = false,
+          progress = 100,
+        )
+        advanceUntilIdle()
+        viewModel.persistSessionNow()
+        advanceUntilIdle()
+
+        val afterDirtySync = db.savedTabDao().getAllTabs().associateBy { it.tabId }
+        assertEquals(originalFirstUpdatedAt, afterDirtySync.getValue(firstTabId.value).updatedAtMillis)
+        assertEquals("https://second.veyra.dev/chapter-2", afterDirtySync.getValue(secondTabId.value).url)
+
+        overlayJob.cancel()
+        tabsJob.cancel()
+      } finally {
+        db.close()
+      }
+    }
+
   private fun buildInMemoryDatabase(context: Context): VeyraDatabase =
     Room.inMemoryDatabaseBuilder(context, VeyraDatabase::class.java)
       .allowMainThreadQueries()

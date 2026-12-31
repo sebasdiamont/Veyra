@@ -547,6 +547,22 @@ class BrowserSessionManager(
   fun getThumbnail(tabId: BrowserTabId): Bitmap? =
     synchronized(lock) { thumbnails[tabId]?.takeUnless { it.isRecycled } }
 
+  /** Evicts oldest cached tab thumbnails under system memory pressure (`onTrimMemory`). */
+  fun trimThumbnails(keepCount: Int) {
+    val targetKeep = keepCount.coerceAtLeast(0)
+    val removedAny =
+      synchronized(lock) {
+        var changed = false
+        while (thumbnails.size > targetKeep) {
+          val oldestKey = thumbnails.entries.firstOrNull()?.key ?: break
+          thumbnails.remove(oldestKey)
+          changed = true
+        }
+        changed
+      }
+    if (removedAny) bumpThumbnailVersion()
+  }
+
   // --- Persistence snapshots (normal tabs only; private tabs are never exported) ---
 
   fun exportPersistableTabs(): List<PersistedTabSnapshot> {

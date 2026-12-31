@@ -44,4 +44,11 @@ class VeyraApplication : Application() {
       }
     )
   }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (::container.isInitialized) {
+      container.onTrimMemory(level)
+    }
+  }
 }

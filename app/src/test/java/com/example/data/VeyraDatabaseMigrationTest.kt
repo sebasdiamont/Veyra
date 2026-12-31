@@ -396,4 +396,126 @@ class VeyraDatabaseMigrationTest {
       context.deleteDatabase(dbName)
     }
   }
+
+  @Test
+  fun `bookmarks and history queries enforce 200 row cap and escape LIKE wildcards during search`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db =
+        Room.inMemoryDatabaseBuilder(context, VeyraDatabase::class.java)
+          .allowMainThreadQueries()
+          .build()
+      try {
+        val repo = RoomLocalBrowserRepository(db.bookmarkDao(), db.historyDao())
+        val baseBookmarks =
+          (1..230).map { idx ->
+            BookmarkEntity(
+              title = if (idx == 15) "100% Kotlin_Compose" else "Bookmark $idx",
+              url = "https://site$idx.veyra.dev",
+              createdAtMillis = idx.toLong(),
+              updatedAtMillis = idx.toLong(),
+            )
+          }
+        db.bookmarkDao().upsertAll(baseBookmarks)
+
+        val baseHistory =
+          (1..230).map { idx ->
+            HistoryEntryEntity(
+              title = if (idx == 10) "50%_Match" else "Visit $idx",
+              url = "https://visit$idx.veyra.dev",
+              visitedAtMillis = idx.toLong(),
+              updatedAtMillis = idx.toLong(),
+            )
+          }
+        db.historyDao().upsertAll(baseHistory)
+
+        assertEquals(200, repo.observeBookmarksForOwner(null).first().size)
+        assertEquals(200, repo.observeHistoryForOwner(null).first().size)
+        assertEquals(230, repo.observeBookmarkCountForOwner(null).first())
+
+        val bmSearch = repo.searchBookmarksForOwner(null, "100% Kotlin_").first()
+        assertEquals(1, bmSearch.size)
+        assertEquals("https://site15.veyra.dev", bmSearch.first().url)
+
+        val histSearch = repo.searchHistoryForOwner(null, "50%_").first()
+        assertEquals(1, histSearch.size)
+        assertEquals("https://visit10.veyra.dev", histSearch.first().url)
+      } finally {
+        db.close()
+      }
+    }
+
+  @Test
+  fun `syncSession upserts only dirty tabs and prunes closed tabs while keeping untouched ones`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val db =
+        Room.inMemoryDatabaseBuilder(context, VeyraDatabase::class.java)
+          .allowMainThreadQueries()
+          .build()
+      try {
+        val dao = db.savedTabDao()
+        val tab1 =
+          com.sebasdiamont.veyra.core.data.local.SavedTabEntity(
+            tabId = "tab-1",
+            url = "https://one.veyra.dev",
+            title = "One",
+            groupId = null,
+            sortOrder = 0,
+            isDesktopMode = false,
+            isActive = false,
+            sessionState = null,
+            updatedAtMillis = 100L,
+          )
+        val tab2 =
+          com.sebasdiamont.veyra.core.data.local.SavedTabEntity(
+            tabId = "tab-2",
+            url = "https://two.veyra.dev",
+            title = "Two",
+            groupId = null,
+            sortOrder = 1,
+            isDesktopMode = false,
+            isActive = true,
+            sessionState = null,
+            updatedAtMillis = 100L,
+          )
+        val tab3 =
+          com.sebasdiamont.veyra.core.data.local.SavedTabEntity(
+            tabId = "tab-3",
+            url = "https://three.veyra.dev",
+            title = "Three",
+            groupId = null,
+            sortOrder = 2,
+            isDesktopMode = false,
+            isActive = false,
+            sessionState = null,
+            updatedAtMillis = 100L,
+          )
+
+        dao.syncSession(
+          groupsChanged = false,
+          groups = emptyList(),
+          dirtyTabs = listOf(tab1, tab2, tab3),
+          activeTabIds = listOf("tab-1", "tab-2", "tab-3"),
+        )
+        assertEquals(3, dao.getAllTabs().size)
+
+        // Close tab-3, modify only tab-2, keep tab-1 untouched
+        val updatedTab2 = tab2.copy(url = "https://two.veyra.dev/next", updatedAtMillis = 500L)
+        dao.syncSession(
+          groupsChanged = false,
+          groups = emptyList(),
+          dirtyTabs = listOf(updatedTab2),
+          activeTabIds = listOf("tab-1", "tab-2"),
+        )
+
+        val remaining = dao.getAllTabs().associateBy { it.tabId }
+        assertEquals(setOf("tab-1", "tab-2"), remaining.keys)
+        assertEquals(100L, remaining.getValue("tab-1").updatedAtMillis)
+        assertEquals("https://two.veyra.dev/next", remaining.getValue("tab-2").url)
+        assertEquals(500L, remaining.getValue("tab-2").updatedAtMillis)
+      } finally {
+        db.close()
+      }
+    }
 }

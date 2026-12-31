@@ -7,6 +7,7 @@ package com.sebasdiamont.veyra.feature.home
 data class BrowserBackSnapshot(
   val showTutorial: Boolean = false,
   val isEditMode: Boolean = false,
+  val hasWebPrompt: Boolean = false,
   val hasContextMenu: Boolean = false,
   val hasTextSelection: Boolean = false,
   val hasPermissionPrompt: Boolean = false,
@@ -18,6 +19,7 @@ data class BrowserBackSnapshot(
   val showBookmarksSheet: Boolean = false,
   val showExtensionsSheet: Boolean = false,
   val showSecurityDialog: Boolean = false,
+  val isFullScreen: Boolean = false,
   val showTranslationBar: Boolean = false,
   val isReaderOpen: Boolean = false,
   val showFindBar: Boolean = false,
@@ -28,6 +30,7 @@ data class BrowserBackSnapshot(
 enum class BrowserBackAction {
   DISMISS_TUTORIAL,
   EXIT_EDIT_MODE,
+  DISMISS_WEB_PROMPT,
   DISMISS_CONTEXT_MENU,
   DISMISS_TEXT_SELECTION,
   DISMISS_PERMISSION_PROMPT,
@@ -39,6 +42,7 @@ enum class BrowserBackAction {
   DISMISS_BOOKMARKS_SHEET,
   DISMISS_EXTENSIONS_SHEET,
   DISMISS_SECURITY_DIALOG,
+  EXIT_FULLSCREEN,
   DISMISS_TRANSLATION_BAR,
   CLOSE_READER,
   CLOSE_FIND_BAR,
@@ -49,12 +53,13 @@ enum class BrowserBackAction {
 
 /**
  * Single strict priority resolver shared by system Back handling and tests:
- * overlays/modals -> translation bar -> reader -> find bar -> omnibox -> page/tab stack -> home.
+ * overlays/modals -> fullscreen -> translation bar -> reader -> find bar -> omnibox -> page/tab stack -> home.
  */
 fun resolveBrowserBackAction(snapshot: BrowserBackSnapshot): BrowserBackAction =
   when {
     snapshot.showTutorial -> BrowserBackAction.DISMISS_TUTORIAL
     snapshot.isEditMode -> BrowserBackAction.EXIT_EDIT_MODE
+    snapshot.hasWebPrompt -> BrowserBackAction.DISMISS_WEB_PROMPT
     snapshot.hasContextMenu -> BrowserBackAction.DISMISS_CONTEXT_MENU
     snapshot.hasTextSelection -> BrowserBackAction.DISMISS_TEXT_SELECTION
     snapshot.hasPermissionPrompt -> BrowserBackAction.DISMISS_PERMISSION_PROMPT
@@ -66,6 +71,7 @@ fun resolveBrowserBackAction(snapshot: BrowserBackSnapshot): BrowserBackAction =
     snapshot.showBookmarksSheet -> BrowserBackAction.DISMISS_BOOKMARKS_SHEET
     snapshot.showExtensionsSheet -> BrowserBackAction.DISMISS_EXTENSIONS_SHEET
     snapshot.showSecurityDialog -> BrowserBackAction.DISMISS_SECURITY_DIALOG
+    snapshot.isFullScreen -> BrowserBackAction.EXIT_FULLSCREEN
     snapshot.showTranslationBar -> BrowserBackAction.DISMISS_TRANSLATION_BAR
     snapshot.isReaderOpen -> BrowserBackAction.CLOSE_READER
     snapshot.showFindBar -> BrowserBackAction.CLOSE_FIND_BAR

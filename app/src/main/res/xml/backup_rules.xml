@@ -6,8 +6,10 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="database" path="veyra_local.db" />
+    <exclude domain="database" path="veyra_local.db-wal" />
+    <exclude domain="database" path="veyra_local.db-shm" />
+    <exclude domain="sharedpref" path="veyra_runtime_flags.xml" />
+    <exclude domain="file" path="mozilla" />
+    <exclude domain="file" path="geckoview-config.yaml" />
 </full-backup-content>

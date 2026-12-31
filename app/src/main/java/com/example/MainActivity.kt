@@ -5,22 +5,31 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.di.BrowserEngineEvent
@@ -31,10 +40,13 @@ import com.sebasdiamont.veyra.core.designsystem.theme.VeyraCornerStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraSurfaceStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.feature.home.BrowserViewModel
 import com.sebasdiamont.veyra.feature.home.HomeViewModel
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
   private val pendingExternalUrl = MutableStateFlow<String?>(null)
@@ -89,10 +101,46 @@ class MainActivity : ComponentActivity() {
       activeBrowserViewModel = browserViewModel
 
       val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
-      val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
+      val prefs by browserViewModel.preferencesState.collectAsStateWithLifecycle()
+      val isPageFullScreen by
+        remember(browserViewModel) {
+          browserViewModel.overlayState.map { it.isPageFullScreen }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = false)
       val externalUrl by pendingExternalUrl.collectAsStateWithLifecycle()
       val shouldAutoOpenRestored by
         browserViewModel.shouldAutoOpenRestoredBrowser.collectAsStateWithLifecycle()
+
+      var pendingAndroidPermissionCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+      val androidPermissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+          val callback = pendingAndroidPermissionCallback
+          pendingAndroidPermissionCallback = null
+          callback?.invoke(grants.values.all { it })
+        }
+
+      var pendingFilePickerPrompt by remember { mutableStateOf<PendingWebPrompt.FilePicker?>(null) }
+      val singleDocumentLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+          val prompt = pendingFilePickerPrompt
+          pendingFilePickerPrompt = null
+          browserViewModel.clearResolvedWebPrompt()
+          if (uri != null) {
+            prompt?.onSelectUris?.invoke(this@MainActivity, listOf(uri))
+          } else {
+            prompt?.onDismiss?.invoke()
+          }
+        }
+      val multipleDocumentsLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+          val prompt = pendingFilePickerPrompt
+          pendingFilePickerPrompt = null
+          browserViewModel.clearResolvedWebPrompt()
+          if (uris.isNotEmpty()) {
+            prompt?.onSelectUris?.invoke(this@MainActivity, uris)
+          } else {
+            prompt?.onDismiss?.invoke()
+          }
+        }
 
       LaunchedEffect(container) {
         container.browserEvents.collect { event ->
@@ -107,24 +155,52 @@ class MainActivity : ComponentActivity() {
               openExternalUriSafely(event.uri, browserViewModel)
             is BrowserEngineEvent.PermissionPromptRequested ->
               browserViewModel.showPermissionPrompt(event.prompt)
+            is BrowserEngineEvent.WebPromptRequested ->
+              browserViewModel.showWebPrompt(event.prompt)
+            is BrowserEngineEvent.FullScreenChanged ->
+              browserViewModel.setFullScreen(event.tabId, event.isFullScreen)
+            is BrowserEngineEvent.AndroidPermissionsRequested -> {
+              val missing =
+                event.permissions.filter { perm ->
+                  ContextCompat.checkSelfPermission(this@MainActivity, perm) !=
+                    PackageManager.PERMISSION_GRANTED
+                }
+              if (missing.isEmpty()) {
+                event.onResult(true)
+              } else {
+                pendingAndroidPermissionCallback?.invoke(false)
+                pendingAndroidPermissionCallback = event.onResult
+                androidPermissionLauncher.launch(missing.toTypedArray())
+              }
+            }
             is BrowserEngineEvent.XpiExtensionRequested ->
               browserViewModel.installExtensionFromUri(event.uri)
           }
         }
       }
 
-      LaunchedEffect(externalUrl, browserUiState.preferences.openExternalLinksInVeyra) {
+      LaunchedEffect(isPageFullScreen) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (isPageFullScreen) {
+          controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+          controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+      }
+
+      LaunchedEffect(externalUrl, prefs.openExternalLinksInVeyra) {
         val url = externalUrl ?: return@LaunchedEffect
         pendingExternalUrl.value = null
         browserViewModel.consumeAutoOpenRestoredBrowser()
-        if (browserUiState.preferences.openExternalLinksInVeyra) {
+        if (prefs.openExternalLinksInVeyra) {
           browserViewModel.openExternalLink(url)
         } else {
           openExternalUriSafely(url, browserViewModel)
         }
       }
 
-      val prefs = browserUiState.preferences
       val themeMode =
         VeyraThemeMode.entries.firstOrNull { it.name == prefs.themeModeKey }
           ?: VeyraThemeMode.SYSTEM
@@ -182,7 +258,14 @@ class MainActivity : ComponentActivity() {
         ) { innerPadding ->
           VeyraNavHost(
             uiState = uiState,
-            browserUiState = browserUiState,
+            preferencesFlow = browserViewModel.preferencesState,
+            tabsFlow = browserViewModel.tabsState,
+            libraryFlow = browserViewModel.libraryState,
+            downloadsFlow = browserViewModel.downloadsState,
+            sitePermissionsFlow = browserViewModel.sitePermissionsState,
+            translationLanguagesFlow = browserViewModel.translationLanguagesState,
+            extensionsFlow = browserViewModel.extensionsState,
+            browserUiStateFlow = browserViewModel.uiState,
             themeMode = themeMode,
             animationsEnabled = prefs.animationsEnabled,
             onPrewarmSession = browserViewModel::prewarmBrowserSession,
@@ -292,6 +375,24 @@ class MainActivity : ComponentActivity() {
             onDismissContextMenu = browserViewModel::dismissContextMenu,
             onDismissTextSelection = browserViewModel::dismissTextSelection,
             onAnswerPermissionPrompt = browserViewModel::answerPermissionPrompt,
+            onDismissWebPrompt = browserViewModel::dismissPendingWebPrompt,
+            onClearResolvedWebPrompt = browserViewModel::clearResolvedWebPrompt,
+            onLaunchFilePicker = { prompt ->
+              pendingFilePickerPrompt?.let { prev -> if (prev !== prompt) prev.onDismiss() }
+              pendingFilePickerPrompt = prompt
+              val types = prompt.mimeTypes.toTypedArray()
+              val launched =
+                runCatching {
+                  if (prompt.allowMultiple) multipleDocumentsLauncher.launch(types)
+                  else singleDocumentLauncher.launch(types)
+                }.isSuccess
+              if (!launched) {
+                pendingFilePickerPrompt = null
+                browserViewModel.clearResolvedWebPrompt()
+                prompt.onDismiss()
+              }
+            },
+            onExitFullScreen = browserViewModel::exitFullScreen,
             onCancelDownload = { id -> browserViewModel.cancelDownload(id) },
             onRetryDownload = { id -> browserViewModel.retryDownload(id) },
             onDeleteDownload = { id -> browserViewModel.deleteDownload(id) },

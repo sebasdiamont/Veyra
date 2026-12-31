@@ -20,9 +20,15 @@ interface LocalBrowserRepository {
 
   fun observeBookmarksForOwner(ownerUid: String?): Flow<List<BookmarkEntity>>
 
+  fun searchBookmarksForOwner(ownerUid: String?, query: String): Flow<List<BookmarkEntity>> =
+    observeBookmarksForOwner(ownerUid)
+
   fun observeBookmarkCountForOwner(ownerUid: String?): Flow<Int>
 
   fun observeHistoryForOwner(ownerUid: String?): Flow<List<HistoryEntryEntity>>
+
+  fun searchHistoryForOwner(ownerUid: String?, query: String): Flow<List<HistoryEntryEntity>> =
+    observeHistoryForOwner(ownerUid)
 
   fun observeHistoryCountForOwner(ownerUid: String?): Flow<Int>
 
@@ -68,14 +74,35 @@ class RoomLocalBrowserRepository(
   override fun observeBookmarksForOwner(ownerUid: String?): Flow<List<BookmarkEntity>> =
     bookmarkDao.observeForOwner(ownerUid)
 
+  override fun searchBookmarksForOwner(ownerUid: String?, query: String): Flow<List<BookmarkEntity>> {
+    val trimmed = query.trim()
+    return if (trimmed.isEmpty()) {
+      bookmarkDao.observeForOwner(ownerUid)
+    } else {
+      bookmarkDao.searchForOwner(ownerUid, escapeLikeQuery(trimmed))
+    }
+  }
+
   override fun observeBookmarkCountForOwner(ownerUid: String?): Flow<Int> =
     bookmarkDao.observeCountForOwner(ownerUid)
 
   override fun observeHistoryForOwner(ownerUid: String?): Flow<List<HistoryEntryEntity>> =
     historyDao.observeForOwner(ownerUid)
 
+  override fun searchHistoryForOwner(ownerUid: String?, query: String): Flow<List<HistoryEntryEntity>> {
+    val trimmed = query.trim()
+    return if (trimmed.isEmpty()) {
+      historyDao.observeForOwner(ownerUid)
+    } else {
+      historyDao.searchForOwner(ownerUid, escapeLikeQuery(trimmed))
+    }
+  }
+
   override fun observeHistoryCountForOwner(ownerUid: String?): Flow<Int> =
     historyDao.observeCountForOwner(ownerUid)
+
+  private fun escapeLikeQuery(raw: String): String =
+    raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
   override fun observePendingSyncCountForOwner(ownerUid: String?): Flow<Int> =
     if (ownerUid.isNullOrBlank()) {

@@ -142,6 +142,13 @@ class BrowserTabPersistenceRepository(
   suspend fun saveSession(groups: List<TabGroupEntity>, tabs: List<SavedTabEntity>) =
     savedTabDao.replaceSession(groups, tabs)
 
+  suspend fun syncSession(
+    groupsChanged: Boolean,
+    groups: List<TabGroupEntity>,
+    dirtyTabs: List<SavedTabEntity>,
+    activeTabIds: List<String>,
+  ) = savedTabDao.syncSession(groupsChanged, groups, dirtyTabs, activeTabIds)
+
   suspend fun clearAll() {
     savedTabDao.clearTabs()
     savedTabDao.clearGroups()

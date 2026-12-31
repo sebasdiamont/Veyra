@@ -94,9 +94,13 @@ class GeckoTabSessionController(
   private var closed: Boolean = false
   private var pendingSerializedState: String? = null
   private var latestSessionState: SessionState? = null
+  private var lastSerializedStateObject: SessionState? = null
+  private var lastSerializedStateString: String? = null
   private var pendingActive: Boolean = false
   private var pendingPriorityHigh: Boolean = false
   private var navigationIdCounter: Long = 1L
+  private var activeTranslationNavId: Long = 0L
+  private var isFullScreenActive: Boolean = false
   private var blockedTrackerCount: Int = 0
   private var lastEmittedBlockedCount: Int = 0
   private var lastBlockedEmitMillis: Long = 0L
@@ -126,7 +130,7 @@ class GeckoTabSessionController(
   }
   private val translationWatchdogRunnable = Runnable {
     hasScheduledTranslationTimer = false
-    if (closed) return@Runnable
+    if (closed || activeTranslationNavId != navigationIdCounter) return@Runnable
     if (_state.value.translation.isTranslating) {
       updateState {
         it.copy(
@@ -250,7 +254,9 @@ class GeckoTabSessionController(
           lastEmittedBlockedCount = 0
           lastBlockedEmitMillis = 0L
           navigationIdCounter += 1L
+          activeTranslationNavId = navigationIdCounter
           cancelTranslationTimer()
+          exitFullScreenIfActive()
         } else if (nextUrl.isNotEmpty()) {
           historyTracker.onNavigationCommitted(nextUrl)
           if (nextUrl != pendingLoadPreviousUrl) {
@@ -423,7 +429,14 @@ class GeckoTabSessionController(
         if (hostChanged) {
           lastSecurityHost = null
         }
+        if (urlChanged) {
+          cancelTranslationTimer()
+          exitFullScreenIfActive()
+        }
         navigationIdCounter += 1L
+        if (urlChanged) {
+          activeTranslationNavId = navigationIdCounter
+        }
         lastEmittedProgress = 5
         scheduleLoadingWatchdog()
         updateState { current ->
@@ -436,6 +449,15 @@ class GeckoTabSessionController(
             isLoading = true,
             progress = 5,
             error = null,
+            translation =
+              if (urlChanged) {
+                PageTranslationState(
+                  selectedSourceLang = current.translation.selectedSourceLang,
+                  targetLang = current.translation.targetLang,
+                )
+              } else {
+                current.translation
+              },
             navigationId = navigationIdCounter,
           )
         }
@@ -533,6 +555,14 @@ class GeckoTabSessionController(
         }
       }
 
+      override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+        if (closed) return
+        if (isFullScreenActive != fullScreen) {
+          isFullScreenActive = fullScreen
+          sessionCallbacks.onFullScreenChanged(id, fullScreen)
+        }
+      }
+
       override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
         if (closed) return
         if (!UrlInputParser.isAllowedNavigationUri(response.uri)) {
@@ -561,6 +591,7 @@ class GeckoTabSessionController(
             contentLengthBytes = contentLength,
             statusCode = response.statusCode,
             inputStream = response.body,
+            isPrivate = isPrivate,
           )
         )
       }
@@ -634,6 +665,203 @@ class GeckoTabSessionController(
         )
         return result
       }
+
+      override fun onAlertPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.AlertPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Alert(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: pageHostOrDefault(),
+            message = prompt.message.orEmpty(),
+            onDismiss = { result.complete(prompt.dismiss()) },
+          )
+        )
+        return result
+      }
+
+      override fun onButtonPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.ButtonPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Confirm(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: pageHostOrDefault(),
+            message = prompt.message.orEmpty(),
+            onDecision = { accepted ->
+              val choice =
+                if (accepted) PromptDelegate.ButtonPrompt.Type.POSITIVE
+                else PromptDelegate.ButtonPrompt.Type.NEGATIVE
+              result.complete(prompt.confirm(choice))
+            },
+          )
+        )
+        return result
+      }
+
+      override fun onTextPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.TextPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.TextInput(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: pageHostOrDefault(),
+            message = prompt.message.orEmpty(),
+            defaultValue = prompt.defaultValue.orEmpty(),
+            onConfirm = { value -> result.complete(prompt.confirm(value)) },
+            onDismiss = { result.complete(prompt.dismiss()) },
+          )
+        )
+        return result
+      }
+
+      override fun onChoicePrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.ChoicePrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        val mode =
+          when (prompt.type) {
+            PromptDelegate.ChoicePrompt.Type.MULTIPLE -> ChoicePromptMode.MULTIPLE
+            PromptDelegate.ChoicePrompt.Type.MENU -> ChoicePromptMode.MENU
+            else -> ChoicePromptMode.SINGLE
+          }
+        val items = flattenChoices(prompt.choices, indentLevel = 0)
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Choice(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: "Seleccionar opción",
+            message = prompt.message.orEmpty(),
+            mode = mode,
+            items = items,
+            onConfirmIds = { selectedIds ->
+              when (mode) {
+                ChoicePromptMode.MULTIPLE -> result.complete(prompt.confirm(selectedIds.toTypedArray()))
+                ChoicePromptMode.SINGLE,
+                ChoicePromptMode.MENU -> {
+                  val singleId = selectedIds.firstOrNull()
+                  if (singleId != null) {
+                    result.complete(prompt.confirm(singleId))
+                  } else {
+                    result.complete(prompt.dismiss())
+                  }
+                }
+              }
+            },
+            onDismiss = { result.complete(prompt.dismiss()) },
+          )
+        )
+        return result
+      }
+
+      override fun onAuthPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.AuthPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        val options = prompt.authOptions
+        val flags = options.flags
+        val isProxy = (flags and PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY) != 0
+        val isOnlyPassword = (flags and PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+        val previousFailed = (flags and PromptDelegate.AuthPrompt.AuthOptions.Flags.PREVIOUS_FAILED) != 0
+        val hostOrRealm =
+          UrlInputParser.extractDomain(options.uri)
+            .ifBlank { options.uri?.takeIf { it.isNotBlank() } ?: pageHostOrDefault() }
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Auth(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: "Autenticación requerida",
+            message = prompt.message.orEmpty(),
+            hostOrRealm = hostOrRealm,
+            isProxy = isProxy,
+            isOnlyPassword = isOnlyPassword,
+            previousFailed = previousFailed,
+            initialUsername = options.username.orEmpty(),
+            initialPassword = options.password.orEmpty(),
+            onConfirm = { username, password ->
+              val response =
+                if (isOnlyPassword) {
+                  prompt.confirm(password)
+                } else {
+                  prompt.confirm(username, password)
+                }
+              result.complete(response)
+            },
+            onDismiss = { result.complete(prompt.dismiss()) },
+          )
+        )
+        return result
+      }
+
+      override fun onFilePrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.FilePrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        val allowMultiple = prompt.type == PromptDelegate.FilePrompt.Type.MULTIPLE
+        val mimeTypes =
+          prompt.mimeTypes
+            ?.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+            .ifEmpty { listOf("*/*") }
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.FilePicker(
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: "Seleccionar archivo",
+            allowMultiple = allowMultiple,
+            mimeTypes = mimeTypes,
+            onSelectUris = { context, uris ->
+              val response =
+                when {
+                  uris.isEmpty() -> prompt.dismiss()
+                  allowMultiple -> prompt.confirm(context, uris.toTypedArray())
+                  else -> prompt.confirm(context, uris.first())
+                }
+              result.complete(response)
+            },
+            onDismiss = { result.complete(prompt.dismiss()) },
+          )
+        )
+        return result
+      }
+
+      override fun onRepostConfirmPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.RepostConfirmPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Confirm(
+            title = "Reenviar formulario",
+            message = "Para recargar esta página es necesario reenviar la información que enviaste antes.",
+            positiveLabel = "Reenviar",
+            negativeLabel = "Cancelar",
+            onDecision = { accepted ->
+              result.complete(prompt.confirm(if (accepted) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
+            },
+          )
+        )
+        return result
+      }
+
+      override fun onBeforeUnloadPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.BeforeUnloadPrompt,
+      ): GeckoResult<PromptResponse> {
+        val result = GeckoResult<PromptResponse>()
+        sessionCallbacks.onWebPromptRequested(
+          PendingWebPrompt.Confirm(
+            title = "¿Salir de esta página?",
+            message = "Es posible que los cambios que realizaste no se guarden.",
+            positiveLabel = "Salir",
+            negativeLabel = "Quedarse",
+            onDecision = { accepted ->
+              result.complete(prompt.confirm(if (accepted) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
+            },
+          )
+        )
+        return result
+      }
     }
 
   private val permissionDelegate =
@@ -700,6 +928,21 @@ class GeckoTabSessionController(
             )
         }
       }
+
+      override fun onAndroidPermissionsRequest(
+        session: GeckoSession,
+        permissions: Array<out String>?,
+        callback: PermissionDelegate.Callback,
+      ) {
+        val required = permissions?.mapNotNull { it.takeIf(String::isNotBlank) }.orEmpty()
+        if (required.isEmpty()) {
+          callback.grant()
+          return
+        }
+        sessionCallbacks.onAndroidPermissionsRequested(required) { granted ->
+          if (granted) callback.grant() else callback.reject()
+        }
+      }
     }
 
   private val selectionActionDelegate =
@@ -724,7 +967,7 @@ class GeckoTabSessionController(
   private val translationDelegate =
     object : TranslationsController.SessionTranslation.Delegate {
       override fun onOfferTranslate(session: GeckoSession) {
-        if (closed) return
+        if (closed || session !== this@GeckoTabSessionController.session) return
         updateState {
           it.copy(translation = it.translation.copy(isOfferAvailable = true))
         }
@@ -734,12 +977,12 @@ class GeckoTabSessionController(
         session: GeckoSession,
         translationState: TranslationsController.SessionTranslation.TranslationState?,
       ) {
-        if (closed || translationState == null) return
+        if (closed || session !== this@GeckoTabSessionController.session || translationState == null) return
         val detected = translationState.detectedLanguages?.docLangTag?.takeIf { it.isNotBlank() }
         val pair = translationState.requestedTranslationPair
         val err = translationState.error?.takeIf { it.isNotBlank() }
         val isTranslated = pair != null && translationState.hasVisibleChange == true
-        if (err != null || isTranslated) {
+        if ((err != null || isTranslated) && activeTranslationNavId == navigationIdCounter) {
           cancelTranslationTimer()
         }
         updateState { current ->
@@ -1028,10 +1271,25 @@ class GeckoTabSessionController(
     val requestedSource = sourceLang?.trim()?.takeIf { it.isNotBlank() } ?: current.selectedSourceLang
     val resolvedSource =
       if (requestedSource.equals("auto", ignoreCase = true)) {
-        current.detectedSourceLang?.takeIf { it.isNotBlank() } ?: "en"
+        current.detectedSourceLang?.takeIf { it.isNotBlank() }
       } else {
         requestedSource
       }
+    if (resolvedSource == null) {
+      cancelTranslationTimer()
+      updateState {
+        it.copy(
+          translation =
+            it.translation.copy(
+              selectedSourceLang = requestedSource,
+              targetLang = targetLang,
+              isTranslating = false,
+              errorMessage = "No se detectó el idioma automáticamente. Elige el idioma de origen manualmente.",
+            )
+        )
+      }
+      return
+    }
     if (resolvedSource.equals(targetLang, ignoreCase = true)) {
       cancelTranslationTimer()
       updateState {
@@ -1047,6 +1305,8 @@ class GeckoTabSessionController(
       }
       return
     }
+    val requestNavId = navigationIdCounter
+    activeTranslationNavId = requestNavId
     val translator =
       sessionTranslation ?: TranslationsController.SessionTranslation(activeSession).also {
         sessionTranslation = it
@@ -1066,7 +1326,7 @@ class GeckoTabSessionController(
     try {
       translator.translate(resolvedSource, targetLang, null).accept(
         {
-          if (!closed) {
+          if (!closed && navigationIdCounter == requestNavId) {
             cancelTranslationTimer()
             updateState {
               it.copy(
@@ -1084,7 +1344,7 @@ class GeckoTabSessionController(
           }
         },
         { err ->
-          if (!closed) {
+          if (!closed && navigationIdCounter == requestNavId) {
             cancelTranslationTimer()
             updateState {
               it.copy(
@@ -1101,23 +1361,27 @@ class GeckoTabSessionController(
         },
       )
     } catch (t: Throwable) {
-      cancelTranslationTimer()
-      updateState {
-        it.copy(
-          translation =
-            it.translation.copy(
-              isTranslating = false,
-              errorMessage =
-                t.message?.takeIf { m -> m.isNotBlank() }
-                  ?: "El motor de traducción integrado no está disponible ahora mismo.",
-            )
-        )
+      if (navigationIdCounter == requestNavId) {
+        cancelTranslationTimer()
+        updateState {
+          it.copy(
+            translation =
+              it.translation.copy(
+                isTranslating = false,
+                errorMessage =
+                  t.message?.takeIf { m -> m.isNotBlank() }
+                    ?: "El motor de traducción integrado no está disponible ahora mismo.",
+              )
+          )
+        }
       }
     }
   }
 
   override fun restoreOriginalLanguage() {
     if (closed) return
+    val requestNavId = navigationIdCounter
+    activeTranslationNavId = requestNavId
     cancelTranslationTimer()
     val translator = sessionTranslation
     if (translator == null) {
@@ -1131,7 +1395,7 @@ class GeckoTabSessionController(
     runCatching {
       translator.restoreOriginalPage().accept(
         {
-          if (!closed) {
+          if (!closed && navigationIdCounter == requestNavId) {
             updateState {
               it.copy(
                 translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
@@ -1140,7 +1404,7 @@ class GeckoTabSessionController(
           }
         },
         {
-          if (!closed) {
+          if (!closed && navigationIdCounter == requestNavId) {
             updateState {
               it.copy(
                 translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
@@ -1151,12 +1415,14 @@ class GeckoTabSessionController(
         },
       )
     }.onFailure {
-      updateState {
-        it.copy(
-          translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
-        )
+      if (!closed && navigationIdCounter == requestNavId) {
+        updateState {
+          it.copy(
+            translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+          )
+        }
+        reload()
       }
-      reload()
     }
   }
 
@@ -1168,6 +1434,8 @@ class GeckoTabSessionController(
     if (closed || isPrivate || serialized.isBlank()) return false
     val parsed = runCatching { SessionState.fromString(serialized) }.getOrNull() ?: return false
     val activeSession = session
+    lastSerializedStateObject = null
+    lastSerializedStateString = null
     if (activeSession != null && activeSession.isOpen) {
       activeSession.restoreState(parsed)
     } else {
@@ -1217,7 +1485,12 @@ class GeckoTabSessionController(
   override fun flushSessionState(): String? {
     if (isPrivate) return null
     val raw = latestSessionState ?: return pendingSerializedState ?: _state.value.serializedSessionState
+    if (raw === lastSerializedStateObject && lastSerializedStateString != null) {
+      return lastSerializedStateString
+    }
     val serialized = runCatching { raw.toString() }.getOrNull() ?: return _state.value.serializedSessionState
+    lastSerializedStateObject = raw
+    lastSerializedStateString = serialized
     if (serialized != _state.value.serializedSessionState) {
       updateState { it.copy(serializedSessionState = serialized) }
     }
@@ -1230,6 +1503,7 @@ class GeckoTabSessionController(
     if (!activeSession.isOpen) return
     flushSessionState()?.let { pendingSerializedState = it }
     cancelLoadingTimers()
+    exitFullScreenIfActive()
     hibernated = true
     disposeCurrentSession()
     updateState { it.copy(isSessionOpen = false, isLoading = false) }
@@ -1240,10 +1514,13 @@ class GeckoTabSessionController(
     closed = true
     cancelLoadingTimers()
     cancelTranslationTimer()
+    exitFullScreenIfActive()
     pendingLoadPreviousUrl = null
     lastSecurityHost = null
     historyTracker.clear()
     latestSessionState = null
+    lastSerializedStateObject = null
+    lastSerializedStateString = null
     pendingSerializedState = null
     disposeCurrentSession()
     updateState {
@@ -1274,6 +1551,7 @@ class GeckoTabSessionController(
   private fun handleSessionTerminated(message: String) {
     if (closed) return
     cancelLoadingTimers()
+    exitFullScreenIfActive()
     disposeCurrentSession()
     updateState { current ->
       current.copy(
@@ -1319,10 +1597,46 @@ class GeckoTabSessionController(
     updated?.let(onStateChanged)
   }
 
+  private fun exitFullScreenIfActive() {
+    if (isFullScreenActive) {
+      isFullScreenActive = false
+      sessionCallbacks.onFullScreenChanged(id, false)
+    }
+  }
+
+  private fun pageHostOrDefault(): String =
+    UrlInputParser.extractDomain(_state.value.url).ifBlank { "Sitio web" }
+
+  private fun flattenChoices(
+    choices: Array<out PromptDelegate.ChoicePrompt.Choice>?,
+    indentLevel: Int,
+  ): List<ChoicePromptItem> {
+    if (choices.isNullOrEmpty()) return emptyList()
+    val result = mutableListOf<ChoicePromptItem>()
+    choices.forEach { choice ->
+      val children = choice.items
+      val hasChildren = !children.isNullOrEmpty()
+      result +=
+        ChoicePromptItem(
+          id = choice.id.orEmpty(),
+          label = choice.label.orEmpty(),
+          selected = choice.selected,
+          disabled = choice.disabled || hasChildren,
+          isGroupHeader = hasChildren,
+          isSeparator = choice.separator,
+          indentLevel = indentLevel,
+        )
+      if (hasChildren) {
+        result += flattenChoices(children, indentLevel = indentLevel + 1)
+      }
+    }
+    return result
+  }
+
   companion object {
     private const val PROGRESS_COMPLETE_SETTLE_DELAY_MS = 250L
     private const val LOADING_WATCHDOG_TIMEOUT_MS = 8_000L
-    private const val TRANSLATION_WATCHDOG_TIMEOUT_MS = 12_000L
+    private const val TRANSLATION_WATCHDOG_TIMEOUT_MS = 60_000L
     private const val MAX_INTERNAL_HISTORY = 60
   }
 }

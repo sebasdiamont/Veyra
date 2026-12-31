@@ -219,11 +219,20 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug -PtargetAbi=arm64-v8a --stacktrace
 
-      - name: Verify final APK signing fingerprints
+      - name: Verify, validate integrity, and name Debug APK
+        id: package-debug
         run: |
           APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
           if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
             echo "::error::No debug APK found under app/build/outputs/apk/debug/."
+            exit 1
+          fi
+
+          # Verify APK ZIP container integrity and realistic minimum size (> 5 MB with GeckoView)
+          unzip -tq "${APK_PATH}"
+          APK_BYTES=$(wc -c < "${APK_PATH}" | tr -d ' ')
+          if [ "${APK_BYTES}" -lt 5242880 ]; then
+            echo "::error::Debug APK size (${APK_BYTES} bytes) is unexpectedly small."
             exit 1
           fi
 
@@ -254,20 +263,145 @@ jobs:
             echo "::error::Final APK signing certificate does not match Firebase fingerprints (expected SHA-1=${EXPECTED_SHA1}, SHA-256=${EXPECTED_SHA256}; got SHA-1=${ACTUAL_SHA1}, SHA-256=${ACTUAL_SHA256})."
             exit 1
           fi
-          echo "Final APK SHA-1 and SHA-256 match Firebase configuration."
 
-      - name: Upload Veyra Debug APK
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          APK_NAME="Veyra-v${VERSION_NAME:-0.0.0}-b${VERSION_CODE:-0}-arm64-debug.apk"
+          mkdir -p dist-apk
+          cp "${APK_PATH}" "dist-apk/${APK_NAME}"
+          SIZE_MB=$(python3 -c "import os; print(f'{os.path.getsize(\"dist-apk/${APK_NAME}\") / (1024*1024):.1f} MB')")
+
+          echo "apk_name=${APK_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "apk_size=${SIZE_MB}" >> "${GITHUB_OUTPUT}"
+          echo "### Build Debug completado" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Archivo APK**: \`${APK_NAME}\` (${SIZE_MB})" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- **Firmas Firebase**: SHA-1 y SHA-256 verificadas" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Veyra Debug APK for Release job
+        if: >-
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         uses: actions/upload-artifact@v4
         with:
-          name: Veyra-Debug.apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: veyra-apk-bundle
+          path: dist-apk/*.apk
           if-no-files-found: error
 
-  publish-release:
-    needs: build-debug
+  build-release:
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check if release keystore secrets are configured
+        id: release-secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "${RELEASE_KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            echo "Release signing secrets not configured; skipping signed R8 release APK."
+          fi
+
+      - name: Checkout repository
+        if: steps.release-secrets.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        if: steps.release-secrets.outputs.enabled == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        if: steps.release-secrets.outputs.enabled == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore app/google-services.json and release keystore
+        if: steps.release-secrets.outputs.enabled == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -z "${GOOGLE_SERVICES_JSON}" ]; then
+              echo "::error::Missing GOOGLE_SERVICES_JSON secret."
+              exit 1
+            fi
+            mkdir -p app
+            if printf '%s' "${GOOGLE_SERVICES_JSON}" | python3 -c "import json, sys; json.load(sys.stdin)" >/dev/null 2>&1; then
+              printf '%s\n' "${GOOGLE_SERVICES_JSON}" > app/google-services.json
+            else
+              printf '%s' "${GOOGLE_SERVICES_JSON}" | tr -d '\r\n' | base64 -d > app/google-services.json
+            fi
+          fi
+          printf '%s' "${RELEASE_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > my-upload-key.jks
+          if [ ! -s my-upload-key.jks ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+
+      - name: Build Signed Release APK (R8 minified)
+        if: steps.release-secrets.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -PtargetAbi=arm64-v8a --stacktrace
+
+      - name: Verify Release APK signature and package name
+        if: steps.release-secrets.outputs.enabled == 'true'
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
+            echo "::error::No release APK found under app/build/outputs/apk/release/."
+            exit 1
+          fi
+          unzip -tq "${APK_PATH}"
+          APK_BYTES=$(wc -c < "${APK_PATH}" | tr -d ' ')
+          if [ "${APK_BYTES}" -lt 5242880 ]; then
+            echo "::error::Release APK size (${APK_BYTES} bytes) is unexpectedly small."
+            exit 1
+          fi
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKSIGNER=$(find "${SDK_DIR}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "${APKSIGNER}" verify --print-certs "${APK_PATH}"
+
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          APK_NAME="Veyra-v${VERSION_NAME:-0.0.0}-b${VERSION_CODE:-0}-arm64-release.apk"
+          mkdir -p dist-release-apk
+          cp "${APK_PATH}" "dist-release-apk/${APK_NAME}"
+
+      - name: Clean temporary release keystore
+        if: always() && steps.release-secrets.outputs.enabled == 'true'
+        run: rm -f my-upload-key.jks
+
+      - name: Upload Veyra Release APK for Release job
+        if: steps.release-secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: veyra-release-apk-bundle
+          path: dist-release-apk/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    needs: [ build-debug, build-release ]
+    if: >-
+      !failure() && !cancelled() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -277,22 +411,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Veyra Debug APK artifact
+      - name: Download built APKs
         uses: actions/download-artifact@v4
         with:
-          name: Veyra-Debug.apk
+          pattern: veyra-*apk-bundle
           path: release-apk
+          merge-multiple: true
 
-      - name: Publish raw APK to GitHub Release (no ZIP)
+      - name: Publish raw APK directly to GitHub Release (no ZIP)
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           TARGET_SHA: ${{ github.sha }}
         run: |
-          APK_PATH=$(find release-apk -maxdepth 1 -name '*.apk' | head -n 1)
-          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
-            echo "::error::Expected APK not found under release-apk/."
+          shopt -s nullglob
+          APKS=(release-apk/*.apk)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::Expected APK files not found under release-apk/."
             exit 1
           fi
 
@@ -311,12 +447,12 @@ jobs:
           fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${APK_PATH}" --clobber
+            gh release upload "${TAG}" "${APKS[@]}" --clobber
           else
             CREATE_ARGS=(
-              "${TAG}" "${APK_PATH}"
+              "${TAG}" "${APKS[@]}"
               --title "Veyra ${TAG} (build ${VERSION_CODE:-0})"
-              --notes "APK de prueba directa (sin ZIP). Firmas SHA-1 y SHA-256 verificadas."
+              --notes "Descarga directa del archivo .apk (sin ZIP). Integridad y firmas verificadas."
             )
             if [ "${EVENT_NAME}" != "push" ]; then
               CREATE_ARGS+=(--target "${TARGET_SHA}")
@@ -328,4 +464,13 @@ jobs:
           fi
 
           RELEASE_URL=$(gh release view "${TAG}" --json url --jq '.url')
-          echo "Direct APK published on GitHub Release ${TAG}: ${RELEASE_URL}"
+          echo "### Veyra APK lista (sin ZIP)" >> "${GITHUB_STEP_SUMMARY}"
+          echo "" >> "${GITHUB_STEP_SUMMARY}"
+          for FILE in "${APKS[@]}"; do
+            NAME=$(basename "${FILE}")
+            SIZE_MB=$(python3 -c "import os; print(f'{os.path.getsize(\"${FILE}\") / (1024*1024):.1f} MB')")
+            DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${NAME}"
+            echo "- **Descarga directa (${SIZE_MB})**: [${NAME}](${DIRECT_URL})" >> "${GITHUB_STEP_SUMMARY}"
+          done
+          echo "- **Release (${TAG})**: [Abrir release en GitHub](${RELEASE_URL})" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Direct APK(s) published on GitHub Release ${TAG}: ${RELEASE_URL}"

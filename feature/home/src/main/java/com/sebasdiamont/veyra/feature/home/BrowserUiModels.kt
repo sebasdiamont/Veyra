@@ -17,6 +17,7 @@ import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
 import com.sebasdiamont.veyra.core.engine.PendingExtensionInstallPrompt
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.core.engine.ReaderArticle
 import com.sebasdiamont.veyra.core.engine.TabGroup
 import com.sebasdiamont.veyra.core.engine.TextSelectionTarget
@@ -79,6 +80,52 @@ data class BrowserTextSelectionState(
   val target: TextSelectionTarget,
 )
 
+data class BrowserTabsUiSlice(
+  val tabs: List<BrowserTabState> = emptyList(),
+  val activeTabId: BrowserTabId? = null,
+  val groups: List<TabGroup> = emptyList(),
+  val recentlyClosedTabs: List<ClosedTabSnapshot> = emptyList(),
+  val hasPreviousTabInStack: Boolean = false,
+  val thumbnailsVersion: Long = 0L,
+) {
+  val activeTab: BrowserTabState?
+    get() = activeTabId?.let { id -> tabs.firstOrNull { it.id == id } }
+
+  val tabCount: Int
+    get() = tabs.size
+
+  val privateTabCount: Int
+    get() = tabs.count { it.isPrivate }
+}
+
+data class BrowserLibraryUiSlice(
+  val activeOwnerUid: String? = null,
+  val bookmarks: List<BookmarkEntity> = emptyList(),
+  val bookmarkFolders: List<BookmarkFolderEntity> = emptyList(),
+  val readingList: List<ReadingListItemEntity> = emptyList(),
+  val history: List<HistoryEntryEntity> = emptyList(),
+)
+
+data class BrowserExtensionsUiSlice(
+  val extensions: List<BrowserExtensionInfo> = emptyList(),
+  val pendingExtensionInstallPrompt: PendingExtensionInstallPrompt? = null,
+  val activeExtensionPopup: ActiveExtensionPopup? = null,
+  val extensionsBusy: Boolean = false,
+)
+
+data class BrowserOverlaysUiSlice(
+  val suggestions: List<OmniboxSuggestion> = emptyList(),
+  val readerState: ReaderUiState = ReaderUiState(),
+  val duplicateDownloadPrompt: DuplicateDownloadPrompt? = null,
+  val contextMenuState: BrowserContextMenuState? = null,
+  val textSelectionState: BrowserTextSelectionState? = null,
+  val pendingPermissionPrompt: PendingPermissionPrompt? = null,
+  val pendingWebPrompt: PendingWebPrompt? = null,
+  val isPageFullScreen: Boolean = false,
+  val inputErrorMessage: String? = null,
+  val noticeMessage: String? = null,
+)
+
 data class BrowserUiState(
   val tabs: List<BrowserTabState> = emptyList(),
   val activeTabId: BrowserTabId? = null,
@@ -105,6 +152,8 @@ data class BrowserUiState(
   val contextMenuState: BrowserContextMenuState? = null,
   val textSelectionState: BrowserTextSelectionState? = null,
   val pendingPermissionPrompt: PendingPermissionPrompt? = null,
+  val pendingWebPrompt: PendingWebPrompt? = null,
+  val isPageFullScreen: Boolean = false,
   val inputErrorMessage: String? = null,
   val noticeMessage: String? = null,
 ) {

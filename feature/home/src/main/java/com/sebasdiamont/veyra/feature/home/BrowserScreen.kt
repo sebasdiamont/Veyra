@@ -117,6 +117,7 @@ import com.sebasdiamont.veyra.core.engine.BrowserLoadError
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
@@ -180,6 +181,10 @@ fun BrowserScreen(
   onDismissContextMenu: () -> Unit = {},
   onDismissTextSelection: () -> Unit = {},
   onAnswerPermissionPrompt: (Boolean, Boolean) -> Unit = { _, _ -> },
+  onDismissWebPrompt: () -> Unit = {},
+  onClearResolvedWebPrompt: () -> Unit = {},
+  onLaunchFilePicker: (PendingWebPrompt.FilePicker) -> Unit = {},
+  onExitFullScreen: () -> Unit = {},
   onCopyText: (String) -> Unit = {},
   onShareText: (String) -> Unit = {},
   onOpenExternalApp: (String) -> Unit = {},
@@ -344,6 +349,7 @@ fun BrowserScreen(
   val latestContextMenu by rememberUpdatedState(uiState.contextMenuState)
   val latestTextSelection by rememberUpdatedState(uiState.textSelectionState)
   val latestPermissionPrompt by rememberUpdatedState(uiState.pendingPermissionPrompt)
+  val latestWebPrompt by rememberUpdatedState(uiState.pendingWebPrompt)
   val latestDupDownload by rememberUpdatedState(uiState.duplicateDownloadPrompt)
   val latestExtPrompt by rememberUpdatedState(uiState.pendingExtensionInstallPrompt)
   val latestExtPopup by rememberUpdatedState(uiState.activeExtensionPopup)
@@ -351,8 +357,9 @@ fun BrowserScreen(
   val latestShowTabsSheet by rememberUpdatedState(showTabsSheet)
   val latestShowBookmarksSheet by rememberUpdatedState(showBookmarksSheet)
   val latestShowExtensionsSheet by rememberUpdatedState(showExtensionsSheet)
-  val latestShowTranslationBar by rememberUpdatedState(showTranslationBar)
   val latestShowSecurityDialog by rememberUpdatedState(showSecurityDialog)
+  val latestIsFullScreen by rememberUpdatedState(uiState.isPageFullScreen)
+  val latestShowTranslationBar by rememberUpdatedState(showTranslationBar)
   val latestReaderOpen by rememberUpdatedState(uiState.readerState.isOpen)
   val latestShowFindBar by rememberUpdatedState(showFindBar)
   val latestOmniboxFocused by rememberUpdatedState(isOmniboxFocused)
@@ -360,6 +367,8 @@ fun BrowserScreen(
   val latestOnDismissContextMenu by rememberUpdatedState(onDismissContextMenu)
   val latestOnDismissTextSelection by rememberUpdatedState(onDismissTextSelection)
   val latestOnAnswerPermission by rememberUpdatedState(onAnswerPermissionPrompt)
+  val latestOnDismissWebPrompt by rememberUpdatedState(onDismissWebPrompt)
+  val latestOnExitFullScreen by rememberUpdatedState(onExitFullScreen)
   val latestOnDismissDupDownload by rememberUpdatedState(onDismissDuplicateDownload)
   val latestOnAnswerExtPrompt by rememberUpdatedState(onAnswerExtensionInstallPrompt)
   val latestOnDismissExtPopup by rememberUpdatedState(onDismissExtensionPopup)
@@ -375,6 +384,7 @@ fun BrowserScreen(
         BrowserBackSnapshot(
           showTutorial = latestShowTutorial,
           isEditMode = latestIsEditMode,
+          hasWebPrompt = latestWebPrompt != null,
           hasContextMenu = latestContextMenu != null,
           hasTextSelection = latestTextSelection != null,
           hasPermissionPrompt = latestPermissionPrompt != null,
@@ -386,6 +396,7 @@ fun BrowserScreen(
           showBookmarksSheet = latestShowBookmarksSheet,
           showExtensionsSheet = latestShowExtensionsSheet,
           showSecurityDialog = latestShowSecurityDialog,
+          isFullScreen = latestIsFullScreen,
           showTranslationBar = latestShowTranslationBar,
           isReaderOpen = latestReaderOpen,
           showFindBar = latestShowFindBar,
@@ -399,6 +410,7 @@ fun BrowserScreen(
         latestOnMarkTutorialSeen()
       }
       BrowserBackAction.EXIT_EDIT_MODE -> editState.exitEditMode()
+      BrowserBackAction.DISMISS_WEB_PROMPT -> latestOnDismissWebPrompt()
       BrowserBackAction.DISMISS_CONTEXT_MENU -> latestOnDismissContextMenu()
       BrowserBackAction.DISMISS_TEXT_SELECTION -> latestOnDismissTextSelection()
       BrowserBackAction.DISMISS_PERMISSION_PROMPT -> latestOnAnswerPermission(false, false)
@@ -410,6 +422,7 @@ fun BrowserScreen(
       BrowserBackAction.DISMISS_BOOKMARKS_SHEET -> showBookmarksSheet = false
       BrowserBackAction.DISMISS_EXTENSIONS_SHEET -> showExtensionsSheet = false
       BrowserBackAction.DISMISS_SECURITY_DIALOG -> showSecurityDialog = false
+      BrowserBackAction.EXIT_FULLSCREEN -> latestOnExitFullScreen()
       BrowserBackAction.DISMISS_TRANSLATION_BAR -> showTranslationBar = false
       BrowserBackAction.CLOSE_READER -> latestOnCloseReaderMode()
       BrowserBackAction.CLOSE_FIND_BAR -> {
@@ -631,90 +644,94 @@ fun BrowserScreen(
       }
     }
 
+  val hideBrowserChrome = uiState.isPageFullScreen && !editState.isEditMode
+
   Box(modifier = modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize().background(screenBg)) {
       // TOP BAR (Shown whenever topItems is non-empty OR during Edit Mode as a drop target)
-      if (topItems.isNotEmpty() || editState.isEditMode) {
-        Column(
-          modifier =
-            Modifier.fillMaxWidth()
-              .background(screenBg)
-              .statusBarsPadding()
-              .onGloballyPositioned { coords ->
-                editState.topBarBounds = coords.boundsInRoot()
-              },
-        ) {
-          DynamicToolbarRow(
-            items = topItems,
-            zone = ToolbarZone.TOP,
-            editState = editState,
-            compactPad = compactPad,
-            emptyHint = "Suelta aquí para Barra superior",
-            renderItem = renderSlotItem,
+      if (!hideBrowserChrome) {
+        if (topItems.isNotEmpty() || editState.isEditMode) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .background(screenBg)
+                .statusBarsPadding()
+                .onGloballyPositioned { coords ->
+                  editState.topBarBounds = coords.boundsInRoot()
+                },
+          ) {
+            DynamicToolbarRow(
+              items = topItems,
+              zone = ToolbarZone.TOP,
+              editState = editState,
+              compactPad = compactPad,
+              emptyHint = "Suelta aquí para Barra superior",
+              renderItem = renderSlotItem,
+            )
+            if (!omniboxInBottom && !editState.isEditMode) {
+              BrowserProgressDivider(
+                isLoading = activeTab?.isLoading == true,
+                progress = activeTab?.progress ?: 0,
+                isPrivate = isPrivate,
+              )
+            }
+          }
+        } else {
+          Box(modifier = Modifier.fillMaxWidth().background(screenBg).statusBarsPadding())
+        }
+
+        // Suggestions panel (when omnibox is in top bar)
+        if (!omniboxInBottom && !editState.isEditMode) {
+          OmniboxSuggestionsPanel(
+            visible = isOmniboxFocused && uiState.suggestions.isNotEmpty(),
+            suggestions = uiState.suggestions,
+            isPrivate = isPrivate,
+            privateContainer = privateContainer,
+            onSelect = { targetInput ->
+              addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
+              if (onSubmitInput(targetInput)) {
+                isOmniboxFocused = false
+                onOmniboxQueryChange("")
+                focusManager.clearFocus()
+              }
+            },
+            onInsert = { targetInput ->
+              addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
+              onOmniboxQueryChange(targetInput)
+            },
           )
-          if (!omniboxInBottom && !editState.isEditMode) {
-            BrowserProgressDivider(
-              isLoading = activeTab?.isLoading == true,
-              progress = activeTab?.progress ?: 0,
-              isPrivate = isPrivate,
+        }
+
+        // Find in Page bar
+        AnimatedVisibility(visible = showFindBar && !editState.isEditMode) {
+          FindInPageBar(
+            findState = activeTab?.findState ?: com.sebasdiamont.veyra.core.engine.FindInPageState(),
+            onQueryChange = { q -> if (q.isNotBlank()) onFindInPage(q, false) else onClearFindInPage() },
+            onFindNext = { q -> onFindInPage(q, false) },
+            onFindPrev = { q -> onFindInPage(q, true) },
+            onClose = {
+              showFindBar = false
+              onClearFindInPage()
+            },
+          )
+        }
+
+        // Chrome-style inline translation bar (no translate.goog redirects)
+        val activeTranslation = activeTab?.translation
+        val shouldShowTranslationBar =
+          !editState.isEditMode &&
+            (showTranslationBar || activeTranslation?.isTranslated == true || activeTranslation?.isTranslating == true)
+        AnimatedVisibility(visible = shouldShowTranslationBar && activeTab != null) {
+          if (activeTab != null) {
+            ChromeTranslationBar(
+              translationState = activeTab.translation,
+              availableLanguages = uiState.translationLanguages,
+              defaultTargetLang = prefs.translationTargetLang,
+              onTranslate = { source, target -> onTranslatePageWithSource(source, target) },
+              onRestoreOriginal = onRestoreOriginalLanguage,
+              onClose = { showTranslationBar = false },
             )
           }
-        }
-      } else {
-        Box(modifier = Modifier.fillMaxWidth().background(screenBg).statusBarsPadding())
-      }
-
-      // Suggestions panel (when omnibox is in top bar)
-      if (!omniboxInBottom && !editState.isEditMode) {
-        OmniboxSuggestionsPanel(
-          visible = isOmniboxFocused && uiState.suggestions.isNotEmpty(),
-          suggestions = uiState.suggestions,
-          isPrivate = isPrivate,
-          privateContainer = privateContainer,
-          onSelect = { targetInput ->
-            addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
-            if (onSubmitInput(targetInput)) {
-              isOmniboxFocused = false
-              onOmniboxQueryChange("")
-              focusManager.clearFocus()
-            }
-          },
-          onInsert = { targetInput ->
-            addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
-            onOmniboxQueryChange(targetInput)
-          },
-        )
-      }
-
-      // Find in Page bar
-      AnimatedVisibility(visible = showFindBar && !editState.isEditMode) {
-        FindInPageBar(
-          findState = activeTab?.findState ?: com.sebasdiamont.veyra.core.engine.FindInPageState(),
-          onQueryChange = { q -> if (q.isNotBlank()) onFindInPage(q, false) else onClearFindInPage() },
-          onFindNext = { q -> onFindInPage(q, false) },
-          onFindPrev = { q -> onFindInPage(q, true) },
-          onClose = {
-            showFindBar = false
-            onClearFindInPage()
-          },
-        )
-      }
-
-      // Chrome-style inline translation bar (no translate.goog redirects)
-      val activeTranslation = activeTab?.translation
-      val shouldShowTranslationBar =
-        !editState.isEditMode &&
-          (showTranslationBar || activeTranslation?.isTranslated == true || activeTranslation?.isTranslating == true)
-      AnimatedVisibility(visible = shouldShowTranslationBar && activeTab != null) {
-        if (activeTab != null) {
-          ChromeTranslationBar(
-            translationState = activeTab.translation,
-            availableLanguages = uiState.translationLanguages,
-            defaultTargetLang = prefs.translationTargetLang,
-            onTranslate = { source, target -> onTranslatePageWithSource(source, target) },
-            onRestoreOriginal = onRestoreOriginalLanguage,
-            onClose = { showTranslationBar = false },
-          )
         }
       }
 
@@ -822,133 +839,135 @@ fun BrowserScreen(
         }
       }
 
-      // Suggestions panel (when omnibox is in bottom bar)
-      if (omniboxInBottom && !editState.isEditMode) {
-        OmniboxSuggestionsPanel(
-          visible = isOmniboxFocused && uiState.suggestions.isNotEmpty(),
-          suggestions = uiState.suggestions,
-          isPrivate = isPrivate,
-          privateContainer = privateContainer,
-          onSelect = { targetInput ->
-            addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
-            if (onSubmitInput(targetInput)) {
-              isOmniboxFocused = false
-              onOmniboxQueryChange("")
-              focusManager.clearFocus()
-            }
-          },
-          onInsert = { targetInput ->
-            addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
-            onOmniboxQueryChange(targetInput)
-          },
-        )
-      }
+      if (!hideBrowserChrome) {
+        // Suggestions panel (when omnibox is in bottom bar)
+        if (omniboxInBottom && !editState.isEditMode) {
+          OmniboxSuggestionsPanel(
+            visible = isOmniboxFocused && uiState.suggestions.isNotEmpty(),
+            suggestions = uiState.suggestions,
+            isPrivate = isPrivate,
+            privateContainer = privateContainer,
+            onSelect = { targetInput ->
+              addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
+              if (onSubmitInput(targetInput)) {
+                isOmniboxFocused = false
+                onOmniboxQueryChange("")
+                focusManager.clearFocus()
+              }
+            },
+            onInsert = { targetInput ->
+              addressField = TextFieldValue(text = targetInput, selection = TextRange(targetInput.length))
+              onOmniboxQueryChange(targetInput)
+            },
+          )
+        }
 
-      // BOTTOM BAR (Shown whenever bottomItems is non-empty OR during Edit Mode as a drop target)
-      if (bottomItems.isNotEmpty() || editState.isEditMode) {
-        if (!editState.isEditMode && isBottomBarCollapsed && !omniboxInBottom) {
-          Box(
-            modifier =
-              Modifier.fillMaxWidth()
-                .background(screenBg)
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.Center,
-          ) {
-            Surface(
-              onClick = { isBottomBarCollapsed = false },
-              shape = CircleShape,
-              color = Color.Transparent,
+        // BOTTOM BAR (Shown whenever bottomItems is non-empty OR during Edit Mode as a drop target)
+        if (bottomItems.isNotEmpty() || editState.isEditMode) {
+          if (!editState.isEditMode && isBottomBarCollapsed && !omniboxInBottom) {
+            Box(
               modifier =
-                Modifier.padding(bottom = 4.dp)
-                  .heightIn(min = 48.dp)
-                  .veyraMinimalSurface(cornerRadius = 24.dp),
+                Modifier.fillMaxWidth()
+                  .background(screenBg)
+                  .navigationBarsPadding(),
+              contentAlignment = Alignment.Center,
             ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              Surface(
+                onClick = { isBottomBarCollapsed = false },
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier =
+                  Modifier.padding(bottom = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .veyraMinimalSurface(cornerRadius = 24.dp),
               ) {
-                Icon(
-                  imageVector = Icons.Rounded.KeyboardArrowUp,
-                  contentDescription = "Mostrar barra inferior",
-                  modifier = Modifier.size(18.dp),
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Mostrar barra inferior",
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = "${uiState.tabCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+              }
+            }
+          } else {
+            Column(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .background(screenBg)
+                  .navigationBarsPadding()
+                  .onGloballyPositioned { coords ->
+                    editState.bottomBarBounds = coords.boundsInRoot()
+                  },
+            ) {
+              if (omniboxInBottom && !editState.isEditMode) {
+                BrowserProgressDivider(
+                  isLoading = activeTab?.isLoading == true,
+                  progress = activeTab?.progress ?: 0,
+                  isPrivate = isPrivate,
                 )
-                Text(
-                  text = "${uiState.tabCount}",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.SemiBold,
-                )
+              }
+              SwipeTabContainer(
+                canSwipeTabs =
+                  !editState.isEditMode &&
+                    !isOmniboxFocused &&
+                    !omniboxInBottom &&
+                    prefs.swipeBottomBarSwitchTabs &&
+                    scopedTabs.size > 1,
+                onSwipePreviousTab = switchToPreviousTab,
+                onSwipeNextTab = switchToNextTab,
+              ) {
+                if (!omniboxInBottom && !editState.isEditMode) {
+                  Box(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (prefs.compactMode) 4.dp else 7.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Surface(
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .widthIn(max = 520.dp)
+                          .veyraMinimalSurface(
+                            cornerRadius = VeyraTheme.uiStyle.pillRadius(),
+                            containerColor = if (isPrivate) privateContainer else Color.Unspecified,
+                          ),
+                      shape = RoundedCornerShape(VeyraTheme.uiStyle.pillRadius()),
+                      color = Color.Transparent,
+                    ) {
+                      DynamicToolbarRow(
+                        items = bottomItems,
+                        zone = ToolbarZone.BOTTOM,
+                        editState = editState,
+                        compactPad = if (prefs.compactMode) 2.dp else 4.dp,
+                        emptyHint = "Suelta aquí para Barra inferior",
+                        renderItem = renderSlotItem,
+                      )
+                    }
+                  }
+                } else {
+                  DynamicToolbarRow(
+                    items = bottomItems,
+                    zone = ToolbarZone.BOTTOM,
+                    editState = editState,
+                    compactPad = compactPad,
+                    emptyHint = "Suelta aquí para Barra inferior",
+                    renderItem = renderSlotItem,
+                  )
+                }
               }
             }
           }
         } else {
-          Column(
-            modifier =
-              Modifier.fillMaxWidth()
-                .background(screenBg)
-                .navigationBarsPadding()
-                .onGloballyPositioned { coords ->
-                  editState.bottomBarBounds = coords.boundsInRoot()
-                },
-          ) {
-            if (omniboxInBottom && !editState.isEditMode) {
-              BrowserProgressDivider(
-                isLoading = activeTab?.isLoading == true,
-                progress = activeTab?.progress ?: 0,
-                isPrivate = isPrivate,
-              )
-            }
-            SwipeTabContainer(
-              canSwipeTabs =
-                !editState.isEditMode &&
-                  !isOmniboxFocused &&
-                  !omniboxInBottom &&
-                  prefs.swipeBottomBarSwitchTabs &&
-                  scopedTabs.size > 1,
-              onSwipePreviousTab = switchToPreviousTab,
-              onSwipeNextTab = switchToNextTab,
-            ) {
-              if (!omniboxInBottom && !editState.isEditMode) {
-                Box(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (prefs.compactMode) 4.dp else 7.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Surface(
-                    modifier =
-                      Modifier.fillMaxWidth()
-                        .widthIn(max = 520.dp)
-                        .veyraMinimalSurface(
-                          cornerRadius = VeyraTheme.uiStyle.pillRadius(),
-                          containerColor = if (isPrivate) privateContainer else Color.Unspecified,
-                        ),
-                    shape = RoundedCornerShape(VeyraTheme.uiStyle.pillRadius()),
-                    color = Color.Transparent,
-                  ) {
-                    DynamicToolbarRow(
-                      items = bottomItems,
-                      zone = ToolbarZone.BOTTOM,
-                      editState = editState,
-                      compactPad = if (prefs.compactMode) 2.dp else 4.dp,
-                      emptyHint = "Suelta aquí para Barra inferior",
-                      renderItem = renderSlotItem,
-                    )
-                  }
-                }
-              } else {
-                DynamicToolbarRow(
-                  items = bottomItems,
-                  zone = ToolbarZone.BOTTOM,
-                  editState = editState,
-                  compactPad = compactPad,
-                  emptyHint = "Suelta aquí para Barra inferior",
-                  renderItem = renderSlotItem,
-                )
-              }
-            }
-          }
+          Box(modifier = Modifier.fillMaxWidth().background(screenBg).navigationBarsPadding())
         }
-      } else {
-        Box(modifier = Modifier.fillMaxWidth().background(screenBg).navigationBarsPadding())
       }
     }
 
@@ -1161,6 +1180,17 @@ fun BrowserScreen(
       popup = popup,
       onDismiss = onDismissExtensionPopup,
     )
+  }
+
+  uiState.pendingWebPrompt?.let { prompt ->
+    if (prompt is PendingWebPrompt.FilePicker) {
+      LaunchedEffect(prompt) { onLaunchFilePicker(prompt) }
+    } else {
+      WebPromptDialog(
+        prompt = prompt,
+        onResolved = onClearResolvedWebPrompt,
+      )
+    }
   }
 }
 
@@ -1553,21 +1583,8 @@ private fun GeckoViewSurface(
   )
 }
 
-private fun formatOmniboxDisplayUrl(rawUrl: String): String {
-  val trimmed = rawUrl.trim()
-  if (trimmed.isEmpty() || trimmed.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) {
-    return ""
-  }
-  val parsed = runCatching { java.net.URI(trimmed) }.getOrNull()
-  val host =
-    parsed?.host
-      ?.removePrefix("www.")
-      ?.takeIf { it.isNotBlank() }
-      ?: UrlInputParser.extractDomain(trimmed).removePrefix("www.")
-  if (host.isBlank()) return trimmed
-  val path = parsed?.rawPath?.trimEnd('/').orEmpty()
-  return if (path.isEmpty()) host else "$host$path"
-}
+private fun formatOmniboxDisplayUrl(rawUrl: String): String =
+  UrlInputParser.formatOmniboxDisplayText(rawUrl)
 
 @Composable
 private fun BrowserOmnibox(

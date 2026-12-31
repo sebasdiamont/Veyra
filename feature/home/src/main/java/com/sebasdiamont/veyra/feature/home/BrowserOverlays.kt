@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -58,6 +60,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +80,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,10 +94,12 @@ import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityState
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
+import com.sebasdiamont.veyra.core.engine.ChoicePromptMode
 import com.sebasdiamont.veyra.core.engine.FindInPageState
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
 import com.sebasdiamont.veyra.core.engine.PageTranslationState
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
+import com.sebasdiamont.veyra.core.engine.PendingWebPrompt
 import com.sebasdiamont.veyra.core.engine.ReaderBlock
 import com.sebasdiamont.veyra.core.engine.TextSelectionTarget
 import com.sebasdiamont.veyra.core.engine.TranslationLanguageOption
@@ -1126,6 +1135,332 @@ fun DuplicateDownloadDialog(
       }
     },
   )
+}
+
+@Composable
+fun WebPromptDialog(
+  prompt: PendingWebPrompt,
+  onResolved: () -> Unit,
+) {
+  when (prompt) {
+    is PendingWebPrompt.Alert -> {
+      AlertDialog(
+        onDismissRequest = {
+          prompt.onDismiss()
+          onResolved()
+        },
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+          Text(
+            text = prompt.message,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              prompt.onDismiss()
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_confirm_button"),
+          ) {
+            Text("Aceptar")
+          }
+        },
+      )
+    }
+    is PendingWebPrompt.Confirm -> {
+      AlertDialog(
+        onDismissRequest = {
+          prompt.onDecision(false)
+          onResolved()
+        },
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+          Text(
+            text = prompt.message,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+          )
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              prompt.onDecision(true)
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_confirm_button"),
+          ) {
+            Text(prompt.positiveLabel)
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = {
+              prompt.onDecision(false)
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_dismiss_button"),
+          ) {
+            Text(prompt.negativeLabel)
+          }
+        },
+      )
+    }
+    is PendingWebPrompt.TextInput -> {
+      var inputText by remember(prompt) { mutableStateOf(prompt.defaultValue) }
+      AlertDialog(
+        onDismissRequest = {
+          prompt.onDismiss()
+          onResolved()
+        },
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (prompt.message.isNotBlank()) {
+              Text(text = prompt.message, style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedTextField(
+              value = inputText,
+              onValueChange = { inputText = it },
+              singleLine = false,
+              maxLines = 4,
+              modifier = Modifier.fillMaxWidth().testTag("web_prompt_text_input"),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              prompt.onConfirm(inputText)
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_confirm_button"),
+          ) {
+            Text("Aceptar")
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = {
+              prompt.onDismiss()
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_dismiss_button"),
+          ) {
+            Text("Cancelar")
+          }
+        },
+      )
+    }
+    is PendingWebPrompt.Choice -> {
+      var selectedIds by remember(prompt) {
+        mutableStateOf(prompt.items.filter { it.selected && !it.disabled }.map { it.id }.toSet())
+      }
+      AlertDialog(
+        onDismissRequest = {
+          prompt.onDismiss()
+          onResolved()
+        },
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (prompt.message.isNotBlank()) {
+              Text(text = prompt.message, style = MaterialTheme.typography.bodySmall)
+            }
+            LazyColumn(
+              modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              items(prompt.items.size) { index ->
+                val item = prompt.items[index]
+                when {
+                  item.isSeparator -> {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                  }
+                  item.isGroupHeader -> {
+                    Text(
+                      text = item.label,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.primary,
+                      fontWeight = FontWeight.SemiBold,
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .padding(
+                            start = (12 + item.indentLevel * 12).dp,
+                            top = 8.dp,
+                            bottom = 4.dp,
+                          ),
+                    )
+                  }
+                  else -> {
+                    val isSelected = item.id in selectedIds
+                    Row(
+                      modifier =
+                        Modifier.fillMaxWidth()
+                          .heightIn(min = 48.dp)
+                          .clickable(enabled = !item.disabled) {
+                            if (prompt.mode == ChoicePromptMode.MULTIPLE) {
+                              selectedIds =
+                                if (isSelected) selectedIds - item.id else selectedIds + item.id
+                            } else if (prompt.mode == ChoicePromptMode.MENU) {
+                              prompt.onConfirmIds(listOf(item.id))
+                              onResolved()
+                            } else {
+                              selectedIds = setOf(item.id)
+                            }
+                          }
+                          .padding(
+                            start = (4 + item.indentLevel * 14).dp,
+                            end = 8.dp,
+                            top = 4.dp,
+                            bottom = 4.dp,
+                          ),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      if (prompt.mode == ChoicePromptMode.MULTIPLE) {
+                        Checkbox(
+                          checked = isSelected,
+                          onCheckedChange = null,
+                          enabled = !item.disabled,
+                        )
+                      } else if (prompt.mode == ChoicePromptMode.SINGLE) {
+                        RadioButton(
+                          selected = isSelected,
+                          onClick = null,
+                          enabled = !item.disabled,
+                        )
+                      }
+                      Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color =
+                          if (item.disabled) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                          } else {
+                            MaterialTheme.colorScheme.onSurface
+                          },
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        confirmButton = {
+          if (prompt.mode != ChoicePromptMode.MENU) {
+            Button(
+              onClick = {
+                prompt.onConfirmIds(selectedIds.toList())
+                onResolved()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_confirm_button"),
+            ) {
+              Text("Aceptar")
+            }
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = {
+              prompt.onDismiss()
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_dismiss_button"),
+          ) {
+            Text("Cancelar")
+          }
+        },
+      )
+    }
+    is PendingWebPrompt.Auth -> {
+      var username by remember(prompt) { mutableStateOf(prompt.initialUsername) }
+      var password by remember(prompt) { mutableStateOf(prompt.initialPassword) }
+      var showPassword by remember(prompt) { mutableStateOf(false) }
+      AlertDialog(
+        onDismissRequest = {
+          prompt.onDismiss()
+          onResolved()
+        },
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (prompt.hostOrRealm.isNotBlank()) {
+              VeyraStatusPill(
+                label = if (prompt.isProxy) "Proxy: ${prompt.hostOrRealm}" else prompt.hostOrRealm,
+                dotColor = MaterialTheme.colorScheme.primary,
+              )
+            }
+            if (prompt.previousFailed) {
+              Text(
+                text = "El usuario o la contraseña anteriores no funcionaron.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+            if (prompt.message.isNotBlank()) {
+              Text(text = prompt.message, style = MaterialTheme.typography.bodySmall)
+            }
+            if (!prompt.isOnlyPassword) {
+              OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("Usuario") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("web_auth_username_input"),
+              )
+            }
+            OutlinedTextField(
+              value = password,
+              onValueChange = { password = it },
+              label = { Text("Contraseña") },
+              singleLine = true,
+              visualTransformation =
+                if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+              trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                  Icon(
+                    imageVector =
+                      if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription =
+                      if (showPassword) "Ocultar contraseña" else "Mostrar contraseña",
+                  )
+                }
+              },
+              modifier = Modifier.fillMaxWidth().testTag("web_auth_password_input"),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              prompt.onConfirm(username, password)
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_confirm_button"),
+          ) {
+            Text("Iniciar sesión")
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = {
+              prompt.onDismiss()
+              onResolved()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("web_prompt_dismiss_button"),
+          ) {
+            Text("Cancelar")
+          }
+        },
+      )
+    }
+    is PendingWebPrompt.FilePicker -> Unit
+  }
 }
 
 @Composable

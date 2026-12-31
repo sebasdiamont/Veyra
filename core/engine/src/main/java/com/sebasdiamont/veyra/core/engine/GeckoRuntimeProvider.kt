@@ -163,7 +163,7 @@ class GeckoRuntimeProvider(
             appendLine("  browser.sessionhistory.max_total_viewers: 2")
             appendLine("  network.http.pacing.requests.enabled: false")
             appendLine("  image.animation_mode: \"once\"")
-            appendLine("  dom.enable_performance_observer: false")
+            appendLine("  dom.enable_performance_observer: true")
             appendLine("  privacy.trackingprotection.cryptomining.enabled: true")
             appendLine("  privacy.trackingprotection.fingerprinting.enabled: true")
           } else {
