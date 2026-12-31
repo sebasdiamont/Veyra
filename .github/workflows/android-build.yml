@@ -240,11 +240,10 @@ jobs:
           fi
           echo "Final APK SHA-1 and SHA-256 match Firebase configuration."
 
-      - name: Upload Veyra Debug APK (PR artifact)
-        if: github.event_name == 'pull_request'
+      - name: Upload Veyra Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: veyra-debug-apk
+          name: Veyra-Debug.apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
@@ -273,12 +272,4 @@ jobs:
           fi
 
           RELEASE_URL=$(gh release view "${TAG}" --json url --jq '.url')
-          APK_URL=$(gh release view "${TAG}" --json assets --jq '.assets[] | select(.name=="app-debug.apk") | .url' | head -n 1)
-
           echo "Direct APK published on GitHub Release ${TAG}: ${RELEASE_URL}"
-          {
-            echo "## Veyra APK lista (sin ZIP)"
-            echo ""
-            echo "- **Descarga directa:** [app-debug.apk](${APK_URL})"
-            echo "- **Release (${TAG}):** [Abrir release en GitHub](${RELEASE_URL})"
-          } >> "${GITHUB_STEP_SUMMARY}"
