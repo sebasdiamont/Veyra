@@ -274,6 +274,7 @@ class FirebaseCloudSyncGateway(
         )
 
     return try {
+      Log.i(TAG, "Iniciando flujo de Google Sign-In mediante Credential Manager.")
       val credentialManager = CredentialManager.create(activity)
       val option = GetSignInWithGoogleOption.Builder(serverClientId).build()
       val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
@@ -284,6 +285,13 @@ class FirebaseCloudSyncGateway(
           credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
       ) {
         val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        if (googleIdToken.isBlank()) {
+          Log.e(TAG, "GoogleIdTokenCredential devolvió un idToken vacío.")
+          return Result.failure(
+            IllegalStateException("Google no devolvió un token de identidad válido.")
+          )
+        }
+        Log.i(TAG, "ID token obtenido desde Credential Manager; intercambiando con Firebase Auth.")
         val firebaseCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
         val authResult = auth.signInWithCredential(firebaseCredential).awaitTaskResult()
         val user =
@@ -298,20 +306,24 @@ class FirebaseCloudSyncGateway(
             email = user.email,
           )
         _sessionState.value = signedIn
-        _status.value = SyncStatus.Idle
+        _status.value =
+          if (connectivityMonitor.isOnline.value) SyncStatus.Idle else SyncStatus.Offline
+        Log.i(TAG, "Sesión iniciada correctamente en Firebase Auth.")
         Result.success(signedIn)
       } else {
+        Log.w(TAG, "Tipo de credencial inesperado recibido: ${credential.type}")
         Result.failure(
           IllegalStateException("Credencial recibida incompatible con Google Sign-In.")
         )
       }
     } catch (e: GetCredentialCancellationException) {
-      Log.w(TAG, "Inicio de sesión con Google cancelado por el usuario o sin SHA-1 registrado.", e)
-      Result.failure(
-        IllegalStateException("Se canceló el inicio de sesión con Google.", e)
-      )
+      Result.failure(classifyCredentialCancellation(e))
     } catch (e: NoCredentialException) {
-      Log.w(TAG, "No se encontraron credenciales de Google en el dispositivo.", e)
+      Log.w(
+        TAG,
+        "NoCredentialException en Credential Manager (type=${e.type}, detail=${e.errorMessage ?: e.message}).",
+        e,
+      )
       Result.failure(
         IllegalStateException(
           "No hay una cuenta de Google disponible en este dispositivo para iniciar sesión.",
@@ -319,7 +331,11 @@ class FirebaseCloudSyncGateway(
         )
       )
     } catch (e: GetCredentialProviderConfigurationException) {
-      Log.e(TAG, "Proveedor de Credential Manager no configurado o Play Services faltante.", e)
+      Log.e(
+        TAG,
+        "GetCredentialProviderConfigurationException (type=${e.type}, detail=${e.errorMessage ?: e.message}).",
+        e,
+      )
       Result.failure(
         IllegalStateException(
           "Google Sign-In requiere Servicios de Google Play actualizados en este dispositivo.",
@@ -327,7 +343,11 @@ class FirebaseCloudSyncGateway(
         )
       )
     } catch (e: GetCredentialUnsupportedException) {
-      Log.e(TAG, "Credential Manager no compatible en este dispositivo.", e)
+      Log.e(
+        TAG,
+        "GetCredentialUnsupportedException (type=${e.type}, detail=${e.errorMessage ?: e.message}).",
+        e,
+      )
       Result.failure(
         IllegalStateException(
           "Este dispositivo no es compatible con Credential Manager para Google Sign-In.",
@@ -335,16 +355,17 @@ class FirebaseCloudSyncGateway(
         )
       )
     } catch (e: GetCredentialException) {
-      Log.e(TAG, "Error de Credential Manager durante Google Sign-In (${e.type})", e)
+      val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+        ?: e.message?.takeIf { it.isNotBlank() }
+      Log.e(TAG, "Error de Credential Manager (type=${e.type}, detail=$detail).", e)
       Result.failure(
         IllegalStateException(
-          e.message?.takeIf { it.isNotBlank() }
-            ?: "No se pudo obtener la credencial de Google.",
+          detail ?: "No se pudo obtener la credencial de Google.",
           e,
         )
       )
     } catch (e: FirebaseAuthException) {
-      Log.e(TAG, "Error de FirebaseAuth durante Google Sign-In (${e.errorCode})", e)
+      Log.e(TAG, "Error de FirebaseAuth durante Google Sign-In (${e.errorCode}).", e)
       Result.failure(
         IllegalStateException(
           "Error de autenticación en Firebase (${e.errorCode}): ${e.localizedMessage ?: "inténtalo de nuevo."}",
@@ -354,7 +375,7 @@ class FirebaseCloudSyncGateway(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Error en Google Sign-In con Firebase Auth", e)
+      Log.e(TAG, "Error en Google Sign-In con Firebase Auth (${e.javaClass.simpleName}).", e)
       Result.failure(
         IllegalStateException(
           e.localizedMessage?.takeIf { it.isNotBlank() }
@@ -436,6 +457,50 @@ class FirebaseCloudSyncGateway(
       val appContext = context.applicationContext
       return FirebaseApp.getApps(appContext).firstOrNull()
         ?: runCatching { FirebaseApp.initializeApp(appContext) }.getOrNull()
+    }
+
+    /**
+     * Classifies [GetCredentialCancellationException] with safe Logcat diagnostics (no tokens or
+     * PII) so Play Services OAuth/SHA-1 rejections are not misreported as user cancellation.
+     */
+    fun classifyCredentialCancellation(e: GetCredentialCancellationException): IllegalStateException {
+      val rawDetail =
+        e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+          ?: e.message?.takeIf { it.isNotBlank() }
+      val normalized = rawDetail?.lowercase().orEmpty()
+      val looksLikeConfigOrShaMismatch =
+        normalized.contains("28444") ||
+          normalized.contains("developer console") ||
+          normalized.contains("not whitelisted") ||
+          normalized.contains("caller not") ||
+          normalized.contains("sha") ||
+          normalized.contains("12500") ||
+          normalized.contains("sign_in_failed") ||
+          normalized.contains("reauth failed") ||
+          normalized.contains("not authorized") ||
+          normalized.startsWith("16:") ||
+          normalized.contains("[16]") ||
+          normalized.startsWith("10:") ||
+          normalized.contains("[10]")
+
+      return if (looksLikeConfigOrShaMismatch) {
+        Log.e(
+          TAG,
+          "Google Sign-In rechazado por Play Services/OAuth (type=${e.type}, detail=$rawDetail).",
+          e,
+        )
+        IllegalStateException(
+          "Error de configuración de Google Sign-In: verifica la firma del APK (SHA-1/SHA-256) y el cliente OAuth en Firebase.",
+          e,
+        )
+      } else {
+        Log.w(
+          TAG,
+          "Inicio de sesión con Google cancelado (type=${e.type}, detail=${rawDetail ?: "sin detalle"}).",
+          e,
+        )
+        IllegalStateException("Se canceló el inicio de sesión con Google.", e)
+      }
     }
   }
 }

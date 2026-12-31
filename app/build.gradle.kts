@@ -17,8 +17,8 @@ android {
     // GeckoView 145+ (including 162.0) requires Android 8.0 (API 26) or higher.
     minSdk = 26
     targetSdk = 37
-    versionCode = 2
-    versionName = "0.1.1"
+    versionCode = 3
+    versionName = "0.1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
