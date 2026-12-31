@@ -30,27 +30,149 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -f debug.keystore ]; then
-            echo "debug.keystore already exists in workspace."
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-            if [ ! -s debug.keystore ]; then
-              rm -f debug.keystore
-              echo "::error::Decoded debug.keystore from debug.keystore.base64 is empty."
-              exit 1
-            fi
-            echo "Restored debug.keystore from debug.keystore.base64."
-          elif [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
-            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > debug.keystore
-            if [ ! -s debug.keystore ]; then
-              rm -f debug.keystore
-              echo "::error::Decoded debug.keystore from DEBUG_KEYSTORE_BASE64 secret is empty."
-              exit 1
-            fi
-            echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret."
-          else
-            echo "::error::Missing debug.keystore.base64 in repository root and DEBUG_KEYSTORE_BASE64 GitHub secret. Add debug.keystore.base64 to the repo or configure DEBUG_KEYSTORE_BASE64 in Settings > Secrets and variables > Actions."
+            echo "Keystore source: workspace debug.keystore"
+            exit 0
+          fi
+
+          python3 - <<'PYEOF'
+          import base64
+          import binascii
+          import hashlib
+          import os
+          import re
+          import sys
+
+          EXPECTED_B64_LEN = 3536
+          EXPECTED_RAW_LEN = 2650
+          EXPECTED_RAW_SHA256 = "ae3ef059947dc620842c5c2d778a0e006e6b5f93925b69347bd9b391997195c2"
+
+          b64_file = "debug.keystore.base64"
+          env_val = os.environ.get("DEBUG_KEYSTORE_BASE64", "")
+
+          if os.path.isfile(b64_file):
+              source = "file:debug.keystore.base64"
+              with open(b64_file, "r", encoding="utf-8", errors="strict") as f:
+                  raw_text = f.read()
+          elif env_val:
+              source = "secret:DEBUG_KEYSTORE_BASE64"
+              raw_text = env_val
+          else:
+              print("::error::Missing debug.keystore.base64 in repository root and DEBUG_KEYSTORE_BASE64 GitHub secret.")
+              sys.exit(1)
+
+          print(f"Keystore source: {source}")
+          print(f"Raw Base64 text length: {len(raw_text)}")
+
+          # Remove BOM, ASCII whitespace, and common invisible copy-paste whitespace only.
+          cleaned = raw_text.lstrip("\ufeff")
+          cleaned = re.sub(r"[\r\n\t \u00a0\u200b]+", "", cleaned)
+
+          print(f"Cleaned Base64 length: {len(cleaned)} (expected: {EXPECTED_B64_LEN}, mod4={len(cleaned) % 4})")
+
+          invalid_chars = sorted({ch for ch in cleaned if ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="})
+          if invalid_chars:
+              print(f"::error::Base64 input contains {len(invalid_chars)} unexpected non-Base64 character type(s). Re-copy DEBUG_KEYSTORE_BASE64 without quotes, prefixes, or formatting.")
+              sys.exit(1)
+
+          if not cleaned:
+              print("::error::Base64 input is empty after removing whitespace.")
+              sys.exit(1)
+
+          if len(cleaned) % 4 != 0:
+              print(f"::error::Cleaned Base64 length ({len(cleaned)}) is not a multiple of 4 (likely truncated or extra character added during copy/paste).")
+              sys.exit(1)
+
+          # Decode strictly once (never double-decode).
+          try:
+              decoded = base64.b64decode(cleaned.encode("ascii"), validate=True)
+          except (binascii.Error, ValueError) as exc:
+              print(f"::error::Invalid Base64 encoding for debug keystore: {exc}")
+              sys.exit(1)
+
+          decoded_sha256 = hashlib.sha256(decoded).hexdigest()
+          print(f"Decoded bytes: {len(decoded)} (expected: {EXPECTED_RAW_LEN})")
+          print(f"Decoded file SHA-256 matches expected keystore: {decoded_sha256 == EXPECTED_RAW_SHA256}")
+
+          if not decoded:
+              print("::error::Decoded debug.keystore is empty.")
+              sys.exit(1)
+
+          if len(decoded) != EXPECTED_RAW_LEN:
+              print(f"::error::Decoded debug.keystore size mismatch (got {len(decoded)} bytes, expected {EXPECTED_RAW_LEN} bytes). Secret DEBUG_KEYSTORE_BASE64 may be truncated or corrupted.")
+              sys.exit(1)
+
+          if decoded_sha256 != EXPECTED_RAW_SHA256:
+              print(f"::error::Decoded debug.keystore checksum mismatch (got {decoded_sha256}, expected {EXPECTED_RAW_SHA256}). Refusing to use a corrupted or different keystore.")
+              sys.exit(1)
+
+          tmp_path = "debug.keystore.tmp"
+          with open(tmp_path, "wb") as f:
+              f.write(decoded)
+          os.replace(tmp_path, "debug.keystore")
+          print("Restored debug.keystore safely (single-pass Base64 decode verified).")
+          PYEOF
+
+      - name: Validate debug signing keystore
+        env:
+          KEYSTORE_PASS: android
+        run: |
+          if [ ! -s debug.keystore ]; then
+            echo "::error::debug.keystore is missing or empty before Gradle build."
             exit 1
           fi
+
+          if ! STORE_OUTPUT=$(keytool -J-Duser.language=en -J-Duser.country=US -list -keystore debug.keystore -storepass:env KEYSTORE_PASS 2>&1); then
+            echo "::error::debug.keystore is not a valid keystore or could not be opened."
+            printf '%s\n' "${STORE_OUTPUT}" | head -n 5
+            exit 1
+          fi
+
+          STORE_TYPE=$(printf '%s\n' "${STORE_OUTPUT}" | sed -n 's/^Keystore type: \(.*\)$/\1/p' | head -n 1 | tr -d '\r')
+          echo "Keystore type: ${STORE_TYPE:-unknown}"
+
+          case "${STORE_TYPE}" in
+            PKCS12|JKS) ;;
+            *)
+              echo "::error::Unexpected keystore type '${STORE_TYPE}' (expected PKCS12 or JKS)."
+              exit 1
+              ;;
+          esac
+
+          if ! LIST_OUTPUT=$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore debug.keystore -storepass:env KEYSTORE_PASS -alias androiddebugkey 2>&1); then
+            echo "::error::Alias 'androiddebugkey' could not be read from debug.keystore."
+            printf '%s\n' "${LIST_OUTPUT}" | head -n 5
+            exit 1
+          fi
+
+          ENTRY_TYPE=$(printf '%s\n' "${LIST_OUTPUT}" | sed -n 's/^Entry type: \(.*\)$/\1/p' | head -n 1 | tr -d '\r')
+          echo "Alias 'androiddebugkey' entry type: ${ENTRY_TYPE:-unknown}"
+
+          if [ "${ENTRY_TYPE}" != "PrivateKeyEntry" ]; then
+            echo "::error::Alias 'androiddebugkey' is not a PrivateKeyEntry (got '${ENTRY_TYPE}')."
+            exit 1
+          fi
+
+          CERT_BYTES=$(keytool -exportcert -keystore debug.keystore -storepass:env KEYSTORE_PASS -alias androiddebugkey 2>/dev/null | wc -c | tr -d ' ')
+          if [ -z "${CERT_BYTES}" ] || [ "${CERT_BYTES}" -le 0 ]; then
+            echo "::error::Could not read certificate bytes from alias 'androiddebugkey'."
+            exit 1
+          fi
+          echo "Certificate readable (${CERT_BYTES} DER bytes)."
+
+          KS_SHA1=$(printf '%s\n' "${LIST_OUTPUT}" | sed -n 's/^[[:space:]]*SHA1:[[:space:]]*\([0-9A-Fa-f:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          KS_SHA256=$(printf '%s\n' "${LIST_OUTPUT}" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*\([0-9A-Fa-f:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+
+          EXPECTED_SHA1="6aac73093a193dbd685dda0e453c034ffb6b4bdd"
+          EXPECTED_SHA256="d99a6b445c0f33596bc2ad3a095d982e1d3242d3f373a63869419e6dcf208fe9"
+
+          echo "Keystore SHA-1:   ${KS_SHA1}"
+          echo "Keystore SHA-256: ${KS_SHA256}"
+
+          if [ "${KS_SHA1}" != "${EXPECTED_SHA1}" ] || [ "${KS_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "::error::Restored debug.keystore fingerprints do not match Firebase configuration."
+            exit 1
+          fi
+          echo "debug.keystore validated successfully before Gradle."
 
       - name: Restore app/google-services.json from GitHub Secret
         env:
