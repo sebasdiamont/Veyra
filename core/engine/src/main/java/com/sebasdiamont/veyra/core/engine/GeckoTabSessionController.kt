@@ -293,6 +293,15 @@ class GeckoTabSessionController(
         val headers = response.headers.entries.associate { (k, v) -> k.lowercase() to v }
         val disposition = headers["content-disposition"]
         val mimeType = headers["content-type"]?.substringBefore(';')?.trim()
+        val pathOnly = response.uri.substringBefore('?').substringBefore('#')
+        val isXpiPackage =
+          pathOnly.endsWith(".xpi", ignoreCase = true) ||
+            mimeType.equals("application/x-xpinstall", ignoreCase = true)
+        if (isXpiPackage) {
+          runCatching { response.body?.close() }
+          sessionCallbacks.onXpiExtensionRequested(response.uri)
+          return
+        }
         val contentLength = headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
         val suggestedName = extractFileName(response.uri, disposition, mimeType)
         sessionCallbacks.onDownloadRequested(
@@ -482,6 +491,9 @@ class GeckoTabSessionController(
       val runtime = runtimeProvider.getOrCreateRuntime()
       currentSession.open(runtime)
       currentSession.setActive(pendingActive)
+      if (pendingActive) {
+        runCatching { runtime.webExtensionController.setTabActive(currentSession, true) }
+      }
       currentSession.setPriorityHint(
         if (pendingPriorityHigh) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT
       )
@@ -758,7 +770,11 @@ class GeckoTabSessionController(
     if (closed) return
     if (pendingActive == active && session?.isOpen != true) return
     pendingActive = active
-    session?.takeIf { it.isOpen }?.setActive(active)
+    val activeSession = session?.takeIf { it.isOpen } ?: return
+    activeSession.setActive(active)
+    runCatching {
+      runtimeProvider.currentRuntimeOrNull()?.webExtensionController?.setTabActive(activeSession, active)
+    }
   }
 
   override fun setPriorityHigh(high: Boolean) {

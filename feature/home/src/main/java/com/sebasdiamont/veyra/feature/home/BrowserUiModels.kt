@@ -8,11 +8,14 @@ import com.sebasdiamont.veyra.core.data.local.HistoryEntryEntity
 import com.sebasdiamont.veyra.core.data.local.ReadingListItemEntity
 import com.sebasdiamont.veyra.core.data.local.SitePermissionRecordEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
+import com.sebasdiamont.veyra.core.engine.ActiveExtensionPopup
+import com.sebasdiamont.veyra.core.engine.BrowserExtensionInfo
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
 import com.sebasdiamont.veyra.core.engine.ClosedTabSnapshot
 import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
+import com.sebasdiamont.veyra.core.engine.PendingExtensionInstallPrompt
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
 import com.sebasdiamont.veyra.core.engine.ReaderArticle
 import com.sebasdiamont.veyra.core.engine.TabGroup
@@ -92,6 +95,10 @@ data class BrowserUiState(
   val preferences: BrowserPreferences = BrowserPreferences(),
   val suggestions: List<OmniboxSuggestion> = emptyList(),
   val translationLanguages: List<TranslationLanguageOption> = emptyList(),
+  val extensions: List<BrowserExtensionInfo> = emptyList(),
+  val pendingExtensionInstallPrompt: PendingExtensionInstallPrompt? = null,
+  val activeExtensionPopup: ActiveExtensionPopup? = null,
+  val extensionsBusy: Boolean = false,
   val readerState: ReaderUiState = ReaderUiState(),
   val duplicateDownloadPrompt: DuplicateDownloadPrompt? = null,
   val contextMenuState: BrowserContextMenuState? = null,

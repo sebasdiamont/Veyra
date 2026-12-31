@@ -39,6 +39,12 @@ enum class DefaultPermissionPolicy(val label: String) {
   BLOCK("Bloquear"),
 }
 
+enum class ToolbarLayoutMode(val label: String) {
+  TOP_AND_BOTTOM("Arriba y abajo"),
+  BOTTOM_UNIFIED("Unificada abajo"),
+  TOP_ONLY("Solo arriba"),
+}
+
 data class BrowserPreferences(
   val searchEngineKey: String = "GOOGLE",
   val customSearchTemplate: String = "",
@@ -58,6 +64,23 @@ data class BrowserPreferences(
   val defaultNotificationPolicy: DefaultPermissionPolicy = DefaultPermissionPolicy.ASK,
   val themeModeKey: String = "SYSTEM",
   val accentColorKey: String = "PURPLE",
+  val amoledBlack: Boolean = false,
+  val surfaceStyleKey: String = "HAIRLINE",
+  val cornerStyleKey: String = "BALANCED",
+  val compactMode: Boolean = false,
+  val toolbarLayout: ToolbarLayoutMode = ToolbarLayoutMode.TOP_AND_BOTTOM,
+  val autoHideToolbar: Boolean = false,
+  val swipeBottomBarSwitchTabs: Boolean = true,
+  val showBarHomeButton: Boolean = true,
+  val showBarForwardButton: Boolean = true,
+  val showBarBookmarksButton: Boolean = true,
+  val showBarExtensionsButton: Boolean = true,
+  val showHomeBrandMark: Boolean = true,
+  val showHomeQuickActions: Boolean = true,
+  val showHomeFavorites: Boolean = true,
+  val homeWallpaperPath: String = "",
+  val homeWallpaperDim: Float = 0.45f,
+  val extensionsDeveloperMode: Boolean = false,
   val animationsEnabled: Boolean = true,
   val uiFontScale: Float = 1.0f,
   val readerFontSizeSp: Int = 18,
@@ -72,7 +95,7 @@ interface BrowserPreferencesStore {
   suspend fun update(transform: (BrowserPreferences) -> BrowserPreferences)
 }
 
-/** Real DataStore-backed preferences repository for Veyra settings and reader defaults. */
+/** Real DataStore-backed preferences repository for Veyra settings and UI customization. */
 class DataStoreBrowserPreferencesStore(
   private val dataStore: DataStore<Preferences>,
 ) : BrowserPreferencesStore {
@@ -112,6 +135,23 @@ class DataStoreBrowserPreferencesStore(
       mutable[KEY_PERM_NOTIFICATIONS] = updated.defaultNotificationPolicy.name
       mutable[KEY_THEME_MODE] = updated.themeModeKey
       mutable[KEY_ACCENT_COLOR] = updated.accentColorKey
+      mutable[KEY_AMOLED_BLACK] = updated.amoledBlack
+      mutable[KEY_SURFACE_STYLE] = updated.surfaceStyleKey
+      mutable[KEY_CORNER_STYLE] = updated.cornerStyleKey
+      mutable[KEY_COMPACT_MODE] = updated.compactMode
+      mutable[KEY_TOOLBAR_LAYOUT] = updated.toolbarLayout.name
+      mutable[KEY_AUTO_HIDE_TOOLBAR] = updated.autoHideToolbar
+      mutable[KEY_SWIPE_BOTTOM_BAR_TABS] = updated.swipeBottomBarSwitchTabs
+      mutable[KEY_SHOW_BAR_HOME] = updated.showBarHomeButton
+      mutable[KEY_SHOW_BAR_FORWARD] = updated.showBarForwardButton
+      mutable[KEY_SHOW_BAR_BOOKMARKS] = updated.showBarBookmarksButton
+      mutable[KEY_SHOW_BAR_EXTENSIONS] = updated.showBarExtensionsButton
+      mutable[KEY_SHOW_HOME_BRAND] = updated.showHomeBrandMark
+      mutable[KEY_SHOW_HOME_ACTIONS] = updated.showHomeQuickActions
+      mutable[KEY_SHOW_HOME_FAVORITES] = updated.showHomeFavorites
+      mutable[KEY_HOME_WALLPAPER_PATH] = updated.homeWallpaperPath
+      mutable[KEY_HOME_WALLPAPER_DIM] = updated.homeWallpaperDim.coerceIn(0f, 0.85f)
+      mutable[KEY_EXTENSIONS_DEV_MODE] = updated.extensionsDeveloperMode
       mutable[KEY_ANIMATIONS] = updated.animationsEnabled
       mutable[KEY_UI_FONT_SCALE] = updated.uiFontScale.coerceIn(0.85f, 1.3f)
       mutable[KEY_READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(13, 28)
@@ -147,6 +187,26 @@ class DataStoreBrowserPreferencesStore(
       defaultNotificationPolicy = parsePolicy(this[KEY_PERM_NOTIFICATIONS]),
       themeModeKey = this[KEY_THEME_MODE] ?: "SYSTEM",
       accentColorKey = this[KEY_ACCENT_COLOR] ?: "PURPLE",
+      amoledBlack = this[KEY_AMOLED_BLACK] ?: false,
+      surfaceStyleKey = this[KEY_SURFACE_STYLE] ?: "HAIRLINE",
+      cornerStyleKey = this[KEY_CORNER_STYLE] ?: "BALANCED",
+      compactMode = this[KEY_COMPACT_MODE] ?: false,
+      toolbarLayout =
+        this[KEY_TOOLBAR_LAYOUT]?.let { raw ->
+          ToolbarLayoutMode.entries.firstOrNull { it.name == raw }
+        } ?: ToolbarLayoutMode.TOP_AND_BOTTOM,
+      autoHideToolbar = this[KEY_AUTO_HIDE_TOOLBAR] ?: false,
+      swipeBottomBarSwitchTabs = this[KEY_SWIPE_BOTTOM_BAR_TABS] ?: true,
+      showBarHomeButton = this[KEY_SHOW_BAR_HOME] ?: true,
+      showBarForwardButton = this[KEY_SHOW_BAR_FORWARD] ?: true,
+      showBarBookmarksButton = this[KEY_SHOW_BAR_BOOKMARKS] ?: true,
+      showBarExtensionsButton = this[KEY_SHOW_BAR_EXTENSIONS] ?: true,
+      showHomeBrandMark = this[KEY_SHOW_HOME_BRAND] ?: true,
+      showHomeQuickActions = this[KEY_SHOW_HOME_ACTIONS] ?: true,
+      showHomeFavorites = this[KEY_SHOW_HOME_FAVORITES] ?: true,
+      homeWallpaperPath = this[KEY_HOME_WALLPAPER_PATH] ?: "",
+      homeWallpaperDim = (this[KEY_HOME_WALLPAPER_DIM] ?: 0.45f).coerceIn(0f, 0.85f),
+      extensionsDeveloperMode = this[KEY_EXTENSIONS_DEV_MODE] ?: false,
       animationsEnabled = this[KEY_ANIMATIONS] ?: true,
       uiFontScale = (this[KEY_UI_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
       readerFontSizeSp = (this[KEY_READER_FONT_SIZE] ?: 18).coerceIn(13, 28),
@@ -181,6 +241,23 @@ class DataStoreBrowserPreferencesStore(
     private val KEY_PERM_NOTIFICATIONS = stringPreferencesKey("default_perm_notifications")
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode_key")
     private val KEY_ACCENT_COLOR = stringPreferencesKey("accent_color_key")
+    private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black")
+    private val KEY_SURFACE_STYLE = stringPreferencesKey("surface_style_key")
+    private val KEY_CORNER_STYLE = stringPreferencesKey("corner_style_key")
+    private val KEY_COMPACT_MODE = booleanPreferencesKey("compact_mode")
+    private val KEY_TOOLBAR_LAYOUT = stringPreferencesKey("toolbar_layout")
+    private val KEY_AUTO_HIDE_TOOLBAR = booleanPreferencesKey("auto_hide_toolbar")
+    private val KEY_SWIPE_BOTTOM_BAR_TABS = booleanPreferencesKey("swipe_bottom_bar_switch_tabs")
+    private val KEY_SHOW_BAR_HOME = booleanPreferencesKey("show_bar_home_button")
+    private val KEY_SHOW_BAR_FORWARD = booleanPreferencesKey("show_bar_forward_button")
+    private val KEY_SHOW_BAR_BOOKMARKS = booleanPreferencesKey("show_bar_bookmarks_button")
+    private val KEY_SHOW_BAR_EXTENSIONS = booleanPreferencesKey("show_bar_extensions_button")
+    private val KEY_SHOW_HOME_BRAND = booleanPreferencesKey("show_home_brand_mark")
+    private val KEY_SHOW_HOME_ACTIONS = booleanPreferencesKey("show_home_quick_actions")
+    private val KEY_SHOW_HOME_FAVORITES = booleanPreferencesKey("show_home_favorites")
+    private val KEY_HOME_WALLPAPER_PATH = stringPreferencesKey("home_wallpaper_path")
+    private val KEY_HOME_WALLPAPER_DIM = floatPreferencesKey("home_wallpaper_dim")
+    private val KEY_EXTENSIONS_DEV_MODE = booleanPreferencesKey("extensions_developer_mode")
     private val KEY_ANIMATIONS = booleanPreferencesKey("animations_enabled")
     private val KEY_UI_FONT_SCALE = floatPreferencesKey("ui_font_scale")
     private val KEY_READER_FONT_SIZE = intPreferencesKey("reader_font_size_sp")

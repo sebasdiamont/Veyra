@@ -23,6 +23,8 @@ import com.example.di.BrowserEngineEvent
 import com.example.navigation.VeyraNavHost
 import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraCornerStyle
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraSurfaceStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.feature.home.BrowserViewModel
@@ -70,6 +72,7 @@ class MainActivity : ComponentActivity() {
               sitePermissionsRepository = container.sitePermissionsRepository,
               downloadManager = container.downloadManager,
               articleExtractor = container.articleExtractor,
+              extensionManager = container.webExtensionManager,
             )
         )
       activeBrowserViewModel = browserViewModel
@@ -91,6 +94,8 @@ class MainActivity : ComponentActivity() {
               openExternalUriSafely(event.uri, browserViewModel)
             is BrowserEngineEvent.PermissionPromptRequested ->
               browserViewModel.showPermissionPrompt(event.prompt)
+            is BrowserEngineEvent.XpiExtensionRequested ->
+              browserViewModel.installExtensionFromUri(event.uri)
           }
         }
       }
@@ -112,10 +117,20 @@ class MainActivity : ComponentActivity() {
       val accentPalette =
         VeyraAccentPalette.entries.firstOrNull { it.name == prefs.accentColorKey }
           ?: VeyraAccentPalette.PURPLE
+      val surfaceStyle =
+        VeyraSurfaceStyle.entries.firstOrNull { it.name == prefs.surfaceStyleKey }
+          ?: VeyraSurfaceStyle.HAIRLINE
+      val cornerStyle =
+        VeyraCornerStyle.entries.firstOrNull { it.name == prefs.cornerStyleKey }
+          ?: VeyraCornerStyle.BALANCED
 
       VeyraTheme(
         themeMode = themeMode,
         accentPalette = accentPalette,
+        amoledBlack = prefs.amoledBlack,
+        surfaceStyle = surfaceStyle,
+        cornerStyle = cornerStyle,
+        compactMode = prefs.compactMode,
         uiFontScale = prefs.uiFontScale,
         animationsEnabled = prefs.animationsEnabled,
       ) {
@@ -128,9 +143,6 @@ class MainActivity : ComponentActivity() {
             browserUiState = browserUiState,
             themeMode = themeMode,
             animationsEnabled = prefs.animationsEnabled,
-            onSelectThemeMode = { mode ->
-              browserViewModel.updatePreferences { it.copy(themeModeKey = mode.name) }
-            },
             onCycleThemeMode = {
               val next =
                 when (themeMode) {
@@ -194,6 +206,21 @@ class MainActivity : ComponentActivity() {
             },
             onSetTrackingProtection = browserViewModel::setTrackingProtectionMode,
             onUpdatePreferences = browserViewModel::updatePreferences,
+            onPickWallpaper = { uri -> browserViewModel.setHomeWallpaperFromUri(this, uri) },
+            onClearWallpaper = { browserViewModel.clearHomeWallpaper(this) },
+            onRefreshExtensions = browserViewModel::refreshExtensions,
+            onInstallExtensionFromDocument = { uri ->
+              browserViewModel.installExtensionFromDocument(this, uri)
+            },
+            onInstallExtensionFromUrl = browserViewModel::installExtensionFromUri,
+            onSetExtensionEnabled = browserViewModel::setExtensionEnabled,
+            onSetExtensionPrivateAllowed = browserViewModel::setExtensionPrivateAllowed,
+            onUninstallExtension = browserViewModel::uninstallExtension,
+            onUpdateAllExtensions = browserViewModel::updateAllExtensions,
+            onTriggerExtensionAction = browserViewModel::triggerExtensionAction,
+            onOpenExtensionOptions = browserViewModel::openExtensionOptions,
+            onAnswerExtensionInstallPrompt = browserViewModel::answerExtensionInstallPrompt,
+            onDismissExtensionPopup = browserViewModel::dismissExtensionPopup,
             onRevokePermission = browserViewModel::revokeSitePermission,
             onClearBrowsingData = browserViewModel::clearBrowsingData,
             onConfirmDuplicateDownload = browserViewModel::confirmDuplicateDownload,

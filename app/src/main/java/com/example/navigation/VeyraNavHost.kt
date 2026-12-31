@@ -2,6 +2,7 @@ package com.example.navigation
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -31,11 +32,11 @@ import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.TrackingProtectionMode
-import com.sebasdiamont.veyra.feature.home.ArchitectureScreen
 import com.sebasdiamont.veyra.feature.home.BrowserScreen
 import com.sebasdiamont.veyra.feature.home.BrowserUiState
 import com.sebasdiamont.veyra.feature.home.ClearDataRange
 import com.sebasdiamont.veyra.feature.home.DownloadsScreen
+import com.sebasdiamont.veyra.feature.home.ExtensionsScreen
 import com.sebasdiamont.veyra.feature.home.HomeScreen
 import com.sebasdiamont.veyra.feature.home.HomeUiState
 import com.sebasdiamont.veyra.feature.home.LibraryScreen
@@ -45,8 +46,6 @@ import kotlinx.serialization.Serializable
 import org.mozilla.geckoview.GeckoSession
 
 @Serializable data object HomeRoute
-
-@Serializable data object ArchitectureRoute
 
 @Serializable data object BrowserRoute
 
@@ -58,13 +57,14 @@ import org.mozilla.geckoview.GeckoSession
 
 @Serializable data object SettingsRoute
 
+@Serializable data object ExtensionsRoute
+
 @Composable
 fun VeyraNavHost(
   uiState: HomeUiState,
   browserUiState: BrowserUiState,
   themeMode: VeyraThemeMode,
   animationsEnabled: Boolean = true,
-  onSelectThemeMode: (VeyraThemeMode) -> Unit,
   onCycleThemeMode: () -> Unit,
   resolveGeckoSession: (BrowserTabId?) -> GeckoSession?,
   thumbnailProvider: (BrowserTabId) -> Bitmap? = { null },
@@ -112,6 +112,19 @@ fun VeyraNavHost(
   onUpdateReaderPrefs: (Int?, Int?, ReaderThemeMode?) -> Unit = { _, _, _ -> },
   onSetTrackingProtection: (TrackingProtectionMode) -> Unit = {},
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit = {},
+  onPickWallpaper: (Uri) -> Unit = {},
+  onClearWallpaper: () -> Unit = {},
+  onRefreshExtensions: () -> Unit = {},
+  onInstallExtensionFromDocument: (Uri) -> Unit = {},
+  onInstallExtensionFromUrl: (String) -> Unit = {},
+  onSetExtensionEnabled: (String, Boolean) -> Unit = { _, _ -> },
+  onSetExtensionPrivateAllowed: (String, Boolean) -> Unit = { _, _ -> },
+  onUninstallExtension: (String) -> Unit = {},
+  onUpdateAllExtensions: () -> Unit = {},
+  onTriggerExtensionAction: (String) -> Unit = {},
+  onOpenExtensionOptions: (String) -> Unit = {},
+  onAnswerExtensionInstallPrompt: (Boolean, Boolean) -> Unit = { _, _ -> },
+  onDismissExtensionPopup: () -> Unit = {},
   onRevokePermission: (String, String) -> Unit = { _, _ -> },
   onClearBrowsingData: (BrowsingDataSelection, ClearDataRange) -> Unit = { _, _ -> },
   onConfirmDuplicateDownload: () -> Unit = {},
@@ -171,7 +184,6 @@ fun VeyraNavHost(
         uiState = uiState,
         themeMode = themeMode,
         onCycleThemeMode = onCycleThemeMode,
-        onOpenArchitecture = { navController.navigate(ArchitectureRoute) },
         onSignInWithGoogle = onSignInWithGoogle,
         onSignOut = onSignOut,
         onRequestSync = onRequestSync,
@@ -188,6 +200,8 @@ fun VeyraNavHost(
             )
             .name,
         bookmarks = browserUiState.bookmarks,
+        preferences = browserUiState.preferences,
+        extensionCount = browserUiState.extensions.count { it.enabled },
         onOpenBookmark = { bm ->
           onOpenBookmark(bm)
           navigateToBrowser()
@@ -205,6 +219,7 @@ fun VeyraNavHost(
           onNewTab(true, null)
           navigateToBrowser()
         },
+        onOpenExtensions = { navController.navigate(ExtensionsRoute) },
         onOpenLibrary = { navController.navigate(LibraryRoute) },
         onOpenDownloads = { navController.navigate(DownloadsRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },
@@ -269,6 +284,14 @@ fun VeyraNavHost(
         onCopyText = onCopyText,
         onShareText = onShareText,
         onOpenExternalApp = onOpenExternalApp,
+        onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+        onTriggerExtensionAction = onTriggerExtensionAction,
+        onOpenExtensionOptions = { id ->
+          onOpenExtensionOptions(id)
+          navigateToBrowser()
+        },
+        onAnswerExtensionInstallPrompt = onAnswerExtensionInstallPrompt,
+        onDismissExtensionPopup = onDismissExtensionPopup,
         onOpenLibrary = { navController.navigate(LibraryRoute) },
         onOpenDownloads = { navController.navigate(DownloadsRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },
@@ -343,19 +366,46 @@ fun VeyraNavHost(
       SettingsScreen(
         preferences = browserUiState.preferences,
         translationLanguages = browserUiState.translationLanguages,
+        extensionCount = browserUiState.extensions.size,
         onUpdatePreferences = onUpdatePreferences,
+        onPickWallpaper = onPickWallpaper,
+        onClearWallpaper = onClearWallpaper,
+        onOpenExtensions = { navController.navigate(ExtensionsRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },
         onNavigateBack = { navController.popBackStack() },
         modifier = Modifier.fillMaxSize().padding(contentPadding),
       )
     }
 
-    composable<ArchitectureRoute> {
-      ArchitectureScreen(
-        uiState = uiState,
-        themeMode = themeMode,
-        onSelectThemeMode = onSelectThemeMode,
+    composable<ExtensionsRoute> {
+      ExtensionsScreen(
+        extensions = browserUiState.extensions,
+        developerMode = browserUiState.preferences.extensionsDeveloperMode,
+        isBusy = browserUiState.extensionsBusy,
+        pendingInstallPrompt = browserUiState.pendingExtensionInstallPrompt,
+        activePopup = browserUiState.activeExtensionPopup,
         onNavigateBack = { navController.popBackStack() },
+        onRefresh = onRefreshExtensions,
+        onToggleDeveloperMode = { enabled ->
+          onUpdatePreferences { it.copy(extensionsDeveloperMode = enabled) }
+        },
+        onInstallFromDocument = onInstallExtensionFromDocument,
+        onInstallFromUrl = onInstallExtensionFromUrl,
+        onOpenStorefront = { storeUrl ->
+          onSubmitBrowserInput(storeUrl)
+          navigateToBrowser()
+        },
+        onSetEnabled = onSetExtensionEnabled,
+        onSetPrivateAllowed = onSetExtensionPrivateAllowed,
+        onUninstall = onUninstallExtension,
+        onUpdateAll = onUpdateAllExtensions,
+        onTriggerAction = onTriggerExtensionAction,
+        onOpenOptions = { id ->
+          onOpenExtensionOptions(id)
+          navigateToBrowser()
+        },
+        onAnswerInstallPrompt = onAnswerExtensionInstallPrompt,
+        onDismissPopup = onDismissExtensionPopup,
         modifier = Modifier.fillMaxSize().padding(contentPadding),
       )
     }

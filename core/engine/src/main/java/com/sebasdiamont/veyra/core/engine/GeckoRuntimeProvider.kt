@@ -32,39 +32,57 @@ class GeckoRuntimeProvider(
   private val _state = MutableStateFlow<BrowserEngineState>(BrowserEngineState.NotInitialized)
   val state: StateFlow<BrowserEngineState> = _state.asStateFlow()
 
+  private val runtimeReadyListeners = mutableListOf<(GeckoRuntime) -> Unit>()
+
   val engineVersion: String = BrowserEngineConfig.ARTIFACT_COORDINATE.substringAfterLast(':')
+
+  fun addRuntimeReadyListener(listener: (GeckoRuntime) -> Unit) {
+    val existing =
+      synchronized(lock) {
+        runtimeReadyListeners.add(listener)
+        runtimeInstance
+      }
+    if (existing != null) {
+      listener(existing)
+    }
+  }
 
   fun getOrCreateRuntime(): GeckoRuntime {
     runtimeInstance?.let { return it }
-    return synchronized(lock) {
-      runtimeInstance?.let { return@synchronized it }
-      _state.value = BrowserEngineState.Initializing
-      try {
-        val contentBlocking = buildContentBlockingSettings(pendingTrackingMode)
-        val settings =
-          GeckoRuntimeSettings.Builder()
-            .javaScriptEnabled(config.javaScriptEnabled)
-            .consoleOutput(config.consoleOutputEnabled)
-            .remoteDebuggingEnabled(config.remoteDebuggingEnabled)
-            .globalPrivacyControlEnabled(true)
-            .contentBlocking(contentBlocking)
-            .translationsOfferPopup(false)
-            // Fenix / Brave / Chrome-grade runtime optimizations verified against GeckoView 162.0:
-            .lowMemoryDetection(true)
-            .extensionsProcessEnabled(false)
-            .aboutConfigEnabled(false)
-            .glMsaaLevel(0)
-            .preferredColorScheme(pendingColorScheme)
-            .build()
-        val created = GeckoRuntime.create(appContext, settings)
-        runtimeInstance = created
-        _state.value = BrowserEngineState.Ready
-        created
-      } catch (t: Throwable) {
-        _state.value = BrowserEngineState.Failed(t.message ?: "Error al inicializar GeckoView")
-        throw t
+    val created =
+      synchronized(lock) {
+        runtimeInstance?.let { return@synchronized it }
+        _state.value = BrowserEngineState.Initializing
+        try {
+          val contentBlocking = buildContentBlockingSettings(pendingTrackingMode)
+          val settings =
+            GeckoRuntimeSettings.Builder()
+              .javaScriptEnabled(config.javaScriptEnabled)
+              .consoleOutput(config.consoleOutputEnabled)
+              .remoteDebuggingEnabled(config.remoteDebuggingEnabled)
+              .globalPrivacyControlEnabled(true)
+              .contentBlocking(contentBlocking)
+              .translationsOfferPopup(false)
+              // Fenix / Brave / Chrome-grade runtime optimizations verified against GeckoView 162.0:
+              .lowMemoryDetection(true)
+              .extensionsProcessEnabled(true)
+              .extensionsWebAPIEnabled(true)
+              .aboutConfigEnabled(false)
+              .glMsaaLevel(0)
+              .preferredColorScheme(pendingColorScheme)
+              .build()
+          val runtime = GeckoRuntime.create(appContext, settings)
+          runtimeInstance = runtime
+          _state.value = BrowserEngineState.Ready
+          runtime
+        } catch (t: Throwable) {
+          _state.value = BrowserEngineState.Failed(t.message ?: "Error al inicializar GeckoView")
+          throw t
+        }
       }
-    }
+    val listeners = synchronized(lock) { runtimeReadyListeners.toList() }
+    listeners.forEach { it(created) }
+    return created
   }
 
   @Volatile private var pendingColorScheme: Int = GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM

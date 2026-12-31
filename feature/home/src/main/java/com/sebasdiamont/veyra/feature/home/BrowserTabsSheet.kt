@@ -83,7 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
@@ -219,15 +219,14 @@ fun BrowserTabsOverviewSheet(
           }
         }
 
-        // Center Liquid Glass pill switcher
+        // Minimalist pill switcher
         Surface(
           shape = RoundedCornerShape(20.dp),
           color = Color.Transparent,
           modifier =
-            Modifier.veyraGlassSurface(
+            Modifier.veyraMinimalSurface(
               cornerRadius = 20.dp,
-              isDark = isDark || isPrivateView,
-              tintColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+              containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
             ),
         ) {
           Row(
@@ -350,17 +349,16 @@ fun BrowserTabsOverviewSheet(
         }
       }
 
-      // Liquid Glass pill search bar + Grid/List layout toggle
+      // Minimalist pill search bar + Grid/List layout toggle
       Surface(
         modifier =
           Modifier.fillMaxWidth()
             .padding(horizontal = 14.dp)
             .padding(bottom = 10.dp)
             .heightIn(min = 50.dp)
-            .veyraGlassSurface(
+            .veyraMinimalSurface(
               cornerRadius = 25.dp,
-              isDark = isDark || isPrivateView,
-              tintColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+              containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
             ),
         shape = CircleShape,
         color = Color.Transparent,
@@ -659,12 +657,12 @@ private fun ChromeTabCard(
           .testTag("tab_card_${tab.id.value}"),
       shape = RoundedCornerShape(22.dp),
       color = frameColor,
-      shadowElevation = if (isActive) 8.dp else 2.dp,
+      shadowElevation = if (isActive) 4.dp else 0.dp,
       border =
         when {
-          isActive -> BorderStroke(1.2.dp, Color.White.copy(alpha = if (isDark) 0.45f else 0.65f))
-          groupColor != null -> BorderStroke(1.5.dp, groupColor.copy(alpha = 0.85f))
-          else -> BorderStroke(0.6.dp, Color.White.copy(alpha = if (isDark) 0.12f else 0.4f))
+          isActive -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+          groupColor != null -> BorderStroke(1.4.dp, groupColor.copy(alpha = 0.85f))
+          else -> BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant)
         },
     ) {
       Column(modifier = Modifier.fillMaxSize()) {
@@ -923,10 +921,9 @@ private fun CompactTabListRow(
     onClick = onSelect,
     modifier =
       Modifier.fillMaxWidth()
-        .veyraGlassSurface(
+        .veyraMinimalSurface(
           cornerRadius = 18.dp,
-          isDark = isDark,
-          tintColor = if (tab.isPrivate) Color(0xFF281F38) else Color.Unspecified,
+          containerColor = if (tab.isPrivate) Color(0xFF281F38) else Color.Unspecified,
           focusedAccent = if (isActive) (groupColor ?: MaterialTheme.colorScheme.primary) else Color.Unspecified,
           isFocused = isActive,
         )

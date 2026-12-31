@@ -57,7 +57,7 @@ import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraSectionHeader
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserPermissionKind
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
@@ -107,7 +107,7 @@ fun PrivacyScreen(
             color = Color.Transparent,
             modifier =
               Modifier.size(48.dp)
-                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+                .veyraMinimalSurface(cornerRadius = 24.dp),
           ) {
             IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("privacy_back_button")) {
               Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
@@ -128,10 +128,9 @@ fun PrivacyScreen(
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .veyraGlassSurface(
+                .veyraMinimalSurface(
                   cornerRadius = 24.dp,
-                  isDark = isDark,
-                  tintColor = shieldColor.copy(alpha = if (isDark) 0.14f else 0.08f),
+                  containerColor = shieldColor.copy(alpha = if (isDark) 0.14f else 0.08f),
                 ),
             shape = RoundedCornerShape(24.dp),
             color = Color.Transparent,
@@ -361,7 +360,7 @@ private fun PrivacySectionCard(
   Surface(
     modifier =
       Modifier.fillMaxWidth()
-        .veyraGlassSurface(cornerRadius = 22.dp, isDark = isDark),
+        .veyraMinimalSurface(cornerRadius = 22.dp),
     shape = RoundedCornerShape(22.dp),
     color = Color.Transparent,
     contentColor = MaterialTheme.colorScheme.onSurface,

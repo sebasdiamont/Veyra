@@ -2,8 +2,10 @@ package com.sebasdiamont.veyra.core.designsystem.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -15,6 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 enum class VeyraThemeMode {
@@ -23,8 +27,20 @@ enum class VeyraThemeMode {
   DARK,
 }
 
+enum class VeyraSurfaceStyle(val label: String) {
+  HAIRLINE("Borde fino"),
+  TONAL("Tonal"),
+  FLAT("Plano"),
+}
+
+enum class VeyraCornerStyle(val label: String) {
+  SHARP("Recto"),
+  BALANCED("Suave"),
+  PILL("Redondo"),
+}
+
 enum class VeyraAccentPalette(val label: String) {
-  PURPLE("Morado Veyra"),
+  PURPLE("Morado"),
   INDIGO("Índigo"),
   TEAL("Turquesa"),
   ROSE("Rosa"),
@@ -48,6 +64,35 @@ data class VeyraExtendedColors(
   val animationsEnabled: Boolean = true,
 )
 
+@Immutable
+data class VeyraUiStyle(
+  val surfaceStyle: VeyraSurfaceStyle = VeyraSurfaceStyle.HAIRLINE,
+  val cornerStyle: VeyraCornerStyle = VeyraCornerStyle.BALANCED,
+  val compactMode: Boolean = false,
+  val amoledBlack: Boolean = false,
+) {
+  fun cardRadius(): Dp =
+    when (cornerStyle) {
+      VeyraCornerStyle.SHARP -> 10.dp
+      VeyraCornerStyle.BALANCED -> 16.dp
+      VeyraCornerStyle.PILL -> 22.dp
+    }
+
+  fun pillRadius(): Dp =
+    when (cornerStyle) {
+      VeyraCornerStyle.SHARP -> 10.dp
+      VeyraCornerStyle.BALANCED -> 18.dp
+      VeyraCornerStyle.PILL -> 28.dp
+    }
+
+  fun iconTileRadius(): Dp =
+    when (cornerStyle) {
+      VeyraCornerStyle.SHARP -> 8.dp
+      VeyraCornerStyle.BALANCED -> 12.dp
+      VeyraCornerStyle.PILL -> 16.dp
+    }
+}
+
 private val LocalVeyraExtendedColors =
   staticCompositionLocalOf {
     VeyraExtendedColors(
@@ -57,6 +102,8 @@ private val LocalVeyraExtendedColors =
       animationsEnabled = true,
     )
   }
+
+private val LocalVeyraUiStyle = staticCompositionLocalOf { VeyraUiStyle() }
 
 val VeyraDarkColorScheme: ColorScheme =
   darkColorScheme(
@@ -121,16 +168,23 @@ val VeyraLightColorScheme: ColorScheme =
 object VeyraTheme {
   val extendedColors: VeyraExtendedColors
     @Composable get() = LocalVeyraExtendedColors.current
+
+  val uiStyle: VeyraUiStyle
+    @Composable get() = LocalVeyraUiStyle.current
 }
 
 /**
- * Root theme for Veyra. Defaults to Veyra's curated purple palette while allowing optional accent
- * customization, UI font scaling, and animation toggling.
+ * Root theme for Veyra. Minimalist by default with optional AMOLED pure black, surface style,
+ * corner geometry, density, accent palette, UI scaling, and animation toggles.
  */
 @Composable
 fun VeyraTheme(
   themeMode: VeyraThemeMode = VeyraThemeMode.SYSTEM,
   accentPalette: VeyraAccentPalette = VeyraAccentPalette.PURPLE,
+  amoledBlack: Boolean = false,
+  surfaceStyle: VeyraSurfaceStyle = VeyraSurfaceStyle.HAIRLINE,
+  cornerStyle: VeyraCornerStyle = VeyraCornerStyle.BALANCED,
+  compactMode: Boolean = false,
   uiFontScale: Float = 1.0f,
   animationsEnabled: Boolean = true,
   content: @Composable () -> Unit,
@@ -143,23 +197,71 @@ fun VeyraTheme(
       VeyraThemeMode.DARK -> true
     }
 
-  val baseScheme = if (useDark) VeyraDarkColorScheme else VeyraLightColorScheme
+  val baseScheme =
+    if (useDark) {
+      if (amoledBlack) {
+        VeyraDarkColorScheme.copy(
+          background = VeyraAmoledBackground,
+          surface = VeyraAmoledSurface,
+          surfaceContainerLowest = VeyraAmoledSurfaceContainerLowest,
+          surfaceContainerLow = VeyraAmoledSurfaceContainerLow,
+          surfaceContainer = VeyraAmoledSurfaceContainer,
+          surfaceContainerHigh = VeyraAmoledSurfaceContainerHigh,
+          surfaceContainerHighest = VeyraAmoledSurfaceContainerHighest,
+          outlineVariant = VeyraAmoledOutlineVariant,
+        )
+      } else {
+        VeyraDarkColorScheme
+      }
+    } else {
+      VeyraLightColorScheme
+    }
+
   val colorScheme = baseScheme.withAccent(accentPalette, useDark)
   val extendedColors =
     if (useDark) {
       VeyraExtendedColors(
-        glowPrimary = colorScheme.primary.copy(alpha = 0.18f),
+        glowPrimary = colorScheme.primary.copy(alpha = 0.08f),
         glowSecondary = VeyraDarkGlowSecondary,
         isDark = true,
         animationsEnabled = animationsEnabled,
       )
     } else {
       VeyraExtendedColors(
-        glowPrimary = colorScheme.primary.copy(alpha = 0.12f),
+        glowPrimary = colorScheme.primary.copy(alpha = 0.06f),
         glowSecondary = VeyraLightGlowSecondary,
         isDark = false,
         animationsEnabled = animationsEnabled,
       )
+    }
+
+  val uiStyle =
+    VeyraUiStyle(
+      surfaceStyle = surfaceStyle,
+      cornerStyle = cornerStyle,
+      compactMode = compactMode,
+      amoledBlack = amoledBlack && useDark,
+    )
+
+  val shapes =
+    when (cornerStyle) {
+      VeyraCornerStyle.SHARP ->
+        Shapes(
+          extraSmall = RoundedCornerShape(4.dp),
+          small = RoundedCornerShape(6.dp),
+          medium = RoundedCornerShape(10.dp),
+          large = RoundedCornerShape(14.dp),
+          extraLarge = RoundedCornerShape(18.dp),
+        )
+      VeyraCornerStyle.BALANCED -> VeyraShapes
+      VeyraCornerStyle.PILL ->
+        Shapes(
+          extraSmall = RoundedCornerShape(10.dp),
+          small = RoundedCornerShape(14.dp),
+          medium = RoundedCornerShape(22.dp),
+          large = RoundedCornerShape(28.dp),
+          extraLarge = RoundedCornerShape(36.dp),
+        )
     }
 
   val view = LocalView.current
@@ -183,12 +285,13 @@ fun VeyraTheme(
 
   CompositionLocalProvider(
     LocalVeyraExtendedColors provides extendedColors,
+    LocalVeyraUiStyle provides uiStyle,
     LocalDensity provides scaledDensity,
   ) {
     MaterialTheme(
       colorScheme = colorScheme,
       typography = VeyraTypography,
-      shapes = VeyraShapes,
+      shapes = shapes,
       content = content,
     )
   }

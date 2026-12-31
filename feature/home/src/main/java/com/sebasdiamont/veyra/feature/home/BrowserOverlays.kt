@@ -80,7 +80,7 @@ import androidx.compose.foundation.shape.CircleShape
 import com.sebasdiamont.veyra.core.data.preferences.ReaderThemeMode
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityState
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
@@ -290,10 +290,9 @@ fun SecurityDetailsDialog(
         Surface(
           modifier =
             Modifier.fillMaxWidth()
-              .veyraGlassSurface(
+              .veyraMinimalSurface(
                 cornerRadius = 18.dp,
-                isDark = isDark,
-                tintColor = shieldAccent.copy(alpha = if (isDark) 0.14f else 0.10f),
+                containerColor = shieldAccent.copy(alpha = if (isDark) 0.14f else 0.08f),
               ),
           shape = RoundedCornerShape(18.dp),
           color = Color.Transparent,
@@ -372,7 +371,7 @@ fun SecurityDetailsDialog(
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .veyraGlassSurface(cornerRadius = 16.dp, isDark = isDark),
+                .veyraMinimalSurface(cornerRadius = 16.dp),
             shape = RoundedCornerShape(16.dp),
             color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,

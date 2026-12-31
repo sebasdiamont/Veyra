@@ -1,12 +1,15 @@
 package com.sebasdiamont.veyra.feature.home
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,11 +45,12 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
@@ -57,7 +61,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -77,7 +81,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -88,29 +94,33 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
+import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraBrandMark
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import com.sebasdiamont.veyra.core.sync.AuthSessionState
 import com.sebasdiamont.veyra.core.sync.SyncStatus
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(
   uiState: HomeUiState,
   themeMode: VeyraThemeMode,
   onCycleThemeMode: () -> Unit,
-  onOpenArchitecture: () -> Unit,
+  onOpenArchitecture: () -> Unit = {},
   onSignInWithGoogle: (Context) -> Unit = {},
   onSignOut: () -> Unit = {},
   onRequestSync: () -> Unit = {},
@@ -122,10 +132,13 @@ fun HomeScreen(
   openTabCount: Int = 0,
   searchEngineName: String = "Google",
   bookmarks: List<BookmarkEntity> = emptyList(),
+  preferences: BrowserPreferences = BrowserPreferences(),
+  extensionCount: Int = 0,
   onOpenBookmark: (BookmarkEntity) -> Unit = {},
   onSubmitBrowserInput: (String) -> Boolean = { false },
   onOpenBrowser: () -> Unit = {},
   onOpenPrivateTab: () -> Unit = {},
+  onOpenExtensions: () -> Unit = {},
   onOpenLibrary: () -> Unit = {},
   onOpenDownloads: () -> Unit = {},
   onOpenPrivacy: () -> Unit = {},
@@ -136,11 +149,23 @@ fun HomeScreen(
   val focusManager = LocalFocusManager.current
   val scrollState = rememberScrollState()
   val coroutineScope = rememberCoroutineScope()
-  val isDark = VeyraTheme.extendedColors.isDark
+
+  // Keep unused reference clean for source compatibility with tests
+  @Suppress("UNUSED_EXPRESSION")
+  onOpenArchitecture
 
   var omniboxText by remember { mutableStateOf("") }
   var isOmniboxFocused by remember { mutableStateOf(false) }
   var omniboxError by remember { mutableStateOf<String?>(null) }
+
+  val wallpaperBitmap by
+    produceState<Bitmap?>(initialValue = null, key1 = preferences.homeWallpaperPath) {
+      value =
+        withContext(Dispatchers.IO) {
+          decodeSampledWallpaper(preferences.homeWallpaperPath)
+        }
+    }
+  val hasWallpaper = wallpaperBitmap != null && wallpaperBitmap?.isRecycled == false
 
   val signedIn = uiState.authSessionState as? AuthSessionState.SignedIn
   val accountInitial =
@@ -155,6 +180,11 @@ fun HomeScreen(
       signedIn != null -> MaterialTheme.colorScheme.tertiary
       else -> null
     }
+
+  val heroTextColor =
+    if (hasWallpaper) Color.White else MaterialTheme.colorScheme.onBackground
+  val heroMutedColor =
+    if (hasWallpaper) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
 
   val submitOmnibox = {
     val query = omniboxText.trim()
@@ -171,440 +201,542 @@ fun HomeScreen(
   }
 
   VeyraAmbientBackground(modifier = modifier) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-      Column(
-        modifier =
-          Modifier.fillMaxSize()
-            .widthIn(max = 580.dp)
-            .verticalScroll(scrollState)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-      ) {
-        // Floating Liquid Glass top utility bar
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Surface(
-            onClick = onCycleThemeMode,
-            shape = CircleShape,
-            color = Color.Transparent,
-            modifier =
-              Modifier.size(48.dp)
-                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark)
-                .testTag("home_theme_toggle_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              AnimatedContent(
-                targetState = themeMode,
-                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
-                label = "theme_icon_transition",
-              ) { mode ->
-                val (icon, desc) =
-                  when (mode) {
-                    VeyraThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto to "Tema automático"
-                    VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro"
-                    VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro"
-                  }
-                Icon(
-                  imageVector = icon,
-                  contentDescription = desc,
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(20.dp),
-                )
-              }
-            }
-          }
+    Box(modifier = Modifier.fillMaxSize()) {
+      wallpaperBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+        Image(
+          bitmap = bmp.asImageBitmap(),
+          contentDescription = null,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+          modifier =
+            Modifier.fillMaxSize()
+              .background(Color.Black.copy(alpha = preferences.homeWallpaperDim.coerceIn(0f, 0.85f))),
+        )
+      }
 
+      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+          modifier =
+            Modifier.fillMaxSize()
+              .widthIn(max = 580.dp)
+              .verticalScroll(scrollState)
+              .padding(horizontal = 20.dp, vertical = 12.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          // Minimalist top bar (theme cycle, extensions badge, settings, account avatar)
           Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Surface(
-              onClick = onOpenSettings,
+              onClick = onCycleThemeMode,
               shape = CircleShape,
               color = Color.Transparent,
               modifier =
                 Modifier.size(48.dp)
-                  .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark)
-                  .testTag("home_top_settings_button"),
+                  .veyraMinimalSurface(cornerRadius = 24.dp)
+                  .testTag("home_theme_toggle_button"),
             ) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  imageVector = Icons.Outlined.Settings,
-                  contentDescription = "Ajustes",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(20.dp),
-                )
-              }
-            }
-            IconButton(
-              onClick = {
-                coroutineScope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
-              },
-              modifier = Modifier.testTag("home_account_avatar_button"),
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Surface(
-                  modifier = Modifier.size(32.dp),
-                  shape = CircleShape,
-                  color =
-                    if (signedIn != null) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                  border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    if (accountInitial != null) {
-                      Text(
-                        text = accountInitial.toString(),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                      )
-                    } else {
-                      Icon(
-                        imageVector = Icons.Outlined.AccountCircle,
-                        contentDescription = "Cuenta y sincronización",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                      )
+                AnimatedContent(
+                  targetState = themeMode,
+                  transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(140)) },
+                  label = "theme_icon_transition",
+                ) { mode ->
+                  val (icon, desc) =
+                    when (mode) {
+                      VeyraThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto to "Tema automático"
+                      VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro"
+                      VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro"
                     }
-                  }
-                }
-                if (syncDotColor != null) {
-                  Box(
-                    modifier =
-                      Modifier.align(Alignment.BottomEnd)
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(syncDotColor)
+                  Icon(
+                    imageVector = icon,
+                    contentDescription = desc,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }
             }
-          }
-        }
 
-        Spacer(modifier = Modifier.height(44.dp))
-
-        // Dimensional centered brand lens + Sora wordmark + subtle engine/privacy status chip
-        VeyraBrandMark(contentDescription = "Veyra", size = 72.dp)
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-          text = "Veyra",
-          style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold),
-          color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        VeyraStatusPill(
-          label = "$searchEngineName · Protección activa",
-          dotColor = MaterialTheme.colorScheme.tertiary,
-          containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-          contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // Floating Liquid Glass search & URL omnibox capsule
-        Column(
-          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Surface(
-            modifier =
-              Modifier.fillMaxWidth()
-                .heightIn(min = 58.dp)
-                .veyraGlassSurface(
-                  cornerRadius = 29.dp,
-                  isDark = isDark,
-                  focusedAccent =
-                    if (omniboxError != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.primary,
-                  isFocused = isOmniboxFocused || omniboxError != null,
-                )
-                .testTag("provisional_omnibox_preview"),
-            shape = CircleShape,
-            color = Color.Transparent,
-            shadowElevation = if (isOmniboxFocused) 10.dp else 4.dp,
-          ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-              Icon(
-                imageVector = if (omniboxText.isBlank()) Icons.Rounded.Search else Icons.Rounded.Lock,
-                contentDescription = "Buscar o escribir dirección web",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-              )
-              Box(
-                modifier = Modifier.weight(1f).padding(vertical = 16.dp),
-                contentAlignment = Alignment.CenterStart,
+              Surface(
+                onClick = onOpenExtensions,
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier =
+                  Modifier.size(48.dp)
+                    .veyraMinimalSurface(cornerRadius = 24.dp)
+                    .testTag("home_top_extensions_button"),
               ) {
-                if (omniboxText.isEmpty()) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Outlined.Extension,
+                    contentDescription = "Extensiones",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  if (extensionCount > 0) {
+                    Box(
+                      modifier =
+                        Modifier.align(Alignment.TopEnd)
+                          .padding(9.dp)
+                          .size(8.dp)
+                          .clip(CircleShape)
+                          .background(MaterialTheme.colorScheme.primary),
+                    )
+                  }
+                }
+              }
+
+              Surface(
+                onClick = onOpenSettings,
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier =
+                  Modifier.size(48.dp)
+                    .veyraMinimalSurface(cornerRadius = 24.dp)
+                    .testTag("home_top_settings_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Ajustes",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+
+              IconButton(
+                onClick = {
+                  coroutineScope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
+                },
+                modifier = Modifier.testTag("home_account_avatar_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Surface(
+                    modifier = Modifier.size(32.dp),
+                    shape = CircleShape,
+                    color =
+                      if (signedIn != null) MaterialTheme.colorScheme.primaryContainer
+                      else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      if (accountInitial != null) {
+                        Text(
+                          text = accountInitial.toString(),
+                          style = MaterialTheme.typography.labelLarge,
+                          fontWeight = FontWeight.SemiBold,
+                          color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                      } else {
+                        Icon(
+                          imageVector = Icons.Outlined.AccountCircle,
+                          contentDescription = "Cuenta y sincronización",
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                          modifier = Modifier.size(20.dp),
+                        )
+                      }
+                    }
+                  }
+                  if (syncDotColor != null) {
+                    Box(
+                      modifier =
+                        Modifier.align(Alignment.BottomEnd)
+                          .size(9.dp)
+                          .clip(CircleShape)
+                          .background(MaterialTheme.colorScheme.background)
+                          .padding(1.5.dp)
+                          .clip(CircleShape)
+                          .background(syncDotColor),
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          Spacer(
+            modifier =
+              Modifier.height(
+                if (preferences.showHomeBrandMark) 52.dp else 72.dp
+              ),
+          )
+
+          // Optional minimalist brand wordmark (no version numbers, no technical jargon)
+          if (preferences.showHomeBrandMark) {
+            VeyraBrandMark(contentDescription = "Veyra", size = 56.dp)
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+              text = "Veyra",
+              style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+              color = heroTextColor,
+            )
+            Spacer(modifier = Modifier.height(26.dp))
+          }
+
+          // Clean minimalist search & URL pill (Via / Safari / Chrome inspired)
+          Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            val pillRadius = VeyraTheme.uiStyle.pillRadius()
+            Surface(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 56.dp)
+                  .veyraMinimalSurface(
+                    cornerRadius = pillRadius,
+                    focusedAccent =
+                      if (omniboxError != null) MaterialTheme.colorScheme.error
+                      else MaterialTheme.colorScheme.primary,
+                    isFocused = isOmniboxFocused || omniboxError != null,
+                  )
+                  .testTag("provisional_omnibox_preview"),
+              shape = RoundedCornerShape(pillRadius),
+              color = Color.Transparent,
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Icon(
+                  imageVector = if (omniboxText.isBlank()) Icons.Rounded.Search else Icons.Rounded.Lock,
+                  contentDescription = "Buscar o escribir dirección web",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
+                )
+                Box(
+                  modifier = Modifier.weight(1f).padding(vertical = 15.dp),
+                  contentAlignment = Alignment.CenterStart,
+                ) {
+                  if (omniboxText.isEmpty()) {
+                    Text(
+                      text = "Buscar en $searchEngineName o escribir URL",
+                      style = MaterialTheme.typography.bodyLarge,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  BasicTextField(
+                    value = omniboxText,
+                    onValueChange = { next ->
+                      omniboxText = next
+                      if (omniboxError != null) omniboxError = null
+                    },
+                    singleLine = true,
+                    textStyle =
+                      MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                      ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions =
+                      KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                      ),
+                    keyboardActions = KeyboardActions(onGo = { submitOmnibox() }),
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .onFocusChanged { isOmniboxFocused = it.isFocused }
+                        .testTag("home_omnibox_input"),
+                  )
+                }
+                if (omniboxText.isNotEmpty()) {
+                  IconButton(onClick = { omniboxText = "" }) {
+                    Icon(
+                      imageVector = Icons.Rounded.Close,
+                      contentDescription = "Limpiar búsqueda",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+                IconButton(
+                  onClick = submitOmnibox,
+                  modifier = Modifier.testTag("home_omnibox_submit_button"),
+                ) {
+                  Surface(
+                    modifier = Modifier.size(34.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = if (omniboxText.isBlank()) "Abrir navegador" else "Navegar",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+
+            if (omniboxError != null) {
+              Text(
+                text = omniboxError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 18.dp).testTag("home_omnibox_error_text"),
+              )
+            } else if (openTabCount > 0) {
+              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Surface(
+                  onClick = onOpenBrowser,
+                  shape = CircleShape,
+                  color = Color.Transparent,
+                  modifier =
+                    Modifier.heightIn(min = 48.dp)
+                      .veyraMinimalSurface(
+                        cornerRadius = 24.dp,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                      )
+                      .testTag("home_open_browser_button"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.Public,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                      text =
+                        if (openTabCount == 1) "Continuar en 1 pestaña"
+                        else "Continuar en $openTabCount pestañas",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          // Optional quick actions row (Privado, Extensiones, Biblioteca, Descargas, Privacidad)
+          if (preferences.showHomeQuickActions) {
+            Spacer(modifier = Modifier.height(28.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+              HomeShortcutTile(
+                icon = Icons.Outlined.VisibilityOff,
+                label = "Privado",
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                iconTint = MaterialTheme.colorScheme.primary,
+                labelColor = heroMutedColor,
+                onClick = onOpenPrivateTab,
+                modifier = Modifier.weight(1f).testTag("home_quick_private"),
+              )
+              HomeShortcutTile(
+                icon = Icons.Outlined.Extension,
+                label = if (extensionCount > 0) "Ext. ($extensionCount)" else "Extensiones",
+                labelColor = heroMutedColor,
+                onClick = onOpenExtensions,
+                modifier = Modifier.weight(1f).testTag("home_quick_extensions"),
+              )
+              HomeShortcutTile(
+                icon = Icons.Outlined.Bookmarks,
+                label = "Biblioteca",
+                labelColor = heroMutedColor,
+                onClick = onOpenLibrary,
+                modifier = Modifier.weight(1f).testTag("home_quick_library"),
+              )
+              HomeShortcutTile(
+                icon = Icons.Outlined.Download,
+                label = "Descargas",
+                labelColor = heroMutedColor,
+                onClick = onOpenDownloads,
+                modifier = Modifier.weight(1f).testTag("home_quick_downloads"),
+              )
+              HomeShortcutTile(
+                icon = Icons.Outlined.Shield,
+                label = "Privacidad",
+                labelColor = heroMutedColor,
+                onClick = onOpenPrivacy,
+                modifier = Modifier.weight(1f).testTag("home_quick_privacy"),
+              )
+            }
+          }
+
+          // Optional Favorites grid (bookmarks marked as favorite prioritized)
+          if (preferences.showHomeFavorites && bookmarks.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(24.dp))
+            val orderedFavorites =
+              remember(bookmarks) {
+                (bookmarks.filter { it.isFavorite } + bookmarks.filterNot { it.isFavorite }).take(8)
+              }
+            Column(
+              modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Favoritos",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = heroMutedColor,
+                )
+                TextButton(
+                  onClick = onOpenLibrary,
+                  modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                  Text("Ver todos", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              val bookmarkRows = remember(orderedFavorites) { orderedFavorites.chunked(4) }
+              bookmarkRows.forEach { rowItems ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                  rowItems.forEach { bm ->
+                    BookmarkFavoriteTile(
+                      bookmark = bm,
+                      labelColor = heroTextColor,
+                      onClick = { onOpenBookmark(bm) },
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                  repeat(4 - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
+                }
+              }
+            }
+          }
+
+          Spacer(
+            modifier =
+              Modifier.height(
+                if (preferences.showHomeFavorites && bookmarks.isNotEmpty()) 48.dp else 110.dp,
+              ),
+          )
+
+          // Clean minimalist Account & Sync section + Personalization shortcut
+          Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Text(
+              text = "CUENTA Y SINCRONIZACIÓN",
+              style = MaterialTheme.typography.labelSmall,
+              color = heroMutedColor,
+              modifier = Modifier.padding(start = 6.dp),
+            )
+
+            AccountSyncCard(
+              uiState = uiState,
+              onSignInWithGoogle = { onSignInWithGoogle(context) },
+              onSignOut = onSignOut,
+              onRequestSync = onRequestSync,
+              onReopenClaimPrompt = onReopenClaimPrompt,
+              onDismissAuthError = onDismissAuthError,
+              onDismissAuthNotice = onDismissAuthNotice,
+              modifier = Modifier.testTag("status_card_firebase"),
+            )
+
+            Surface(
+              onClick = onOpenSettings,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .veyraMinimalSurface()
+                  .testTag("home_quick_settings"),
+              shape = RoundedCornerShape(VeyraTheme.uiStyle.cardRadius()),
+              color = Color.Transparent,
+            ) {
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                VeyraIconSquircle(
+                  icon = Icons.Outlined.Tune,
+                  tint = MaterialTheme.colorScheme.primary,
+                  size = 34.dp,
+                  iconSize = 18.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = "Buscar en $searchEngineName o escribir URL",
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = "Personalizar Veyra",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = "Barras, fondo, tema AMOLED, extensiones",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
                 }
-                BasicTextField(
-                  value = omniboxText,
-                  onValueChange = { next ->
-                    omniboxText = next
-                    if (omniboxError != null) omniboxError = null
-                  },
-                  singleLine = true,
-                  textStyle =
-                    MaterialTheme.typography.bodyLarge.copy(
-                      color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                  keyboardOptions =
-                    KeyboardOptions(
-                      keyboardType = KeyboardType.Uri,
-                      imeAction = ImeAction.Go,
-                    ),
-                  keyboardActions = KeyboardActions(onGo = { submitOmnibox() }),
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .onFocusChanged { isOmniboxFocused = it.isFocused }
-                      .testTag("home_omnibox_input"),
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
                 )
               }
-              if (omniboxText.isNotEmpty()) {
-                IconButton(onClick = { omniboxText = "" }) {
-                  Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Limpiar búsqueda",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-              }
-              IconButton(
-                onClick = submitOmnibox,
-                modifier = Modifier.testTag("home_omnibox_submit_button"),
-              ) {
-                Surface(
-                  modifier = Modifier.size(34.dp),
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                      imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                      contentDescription = if (omniboxText.isBlank()) "Abrir navegador" else "Navegar",
-                      tint = MaterialTheme.colorScheme.primary,
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                }
-              }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
           }
-
-          if (omniboxError != null) {
-            Text(
-              text = omniboxError.orEmpty(),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.error,
-              modifier = Modifier.padding(start = 18.dp).testTag("home_omnibox_error_text"),
-            )
-          } else if (openTabCount > 0) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-              Surface(
-                onClick = onOpenBrowser,
-                shape = CircleShape,
-                color = Color.Transparent,
-                modifier =
-                  Modifier.heightIn(min = 48.dp)
-                    .veyraGlassSurface(
-                      cornerRadius = 24.dp,
-                      isDark = isDark,
-                      tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    )
-                    .testTag("home_open_browser_button"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.Public,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Text(
-                    text =
-                      if (openTabCount == 1) "Continuar en 1 pestaña"
-                      else "Continuar en $openTabCount pestañas",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Safari/Chrome 4-column Quick Access squircle grid
-        Row(
-          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-          horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-          HomeShortcutTile(
-            icon = Icons.Outlined.VisibilityOff,
-            label = "Privado",
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-            iconTint = MaterialTheme.colorScheme.primary,
-            onClick = onOpenPrivateTab,
-            modifier = Modifier.weight(1f).testTag("home_quick_private"),
-          )
-          HomeShortcutTile(
-            icon = Icons.Outlined.Bookmarks,
-            label = "Biblioteca",
-            onClick = onOpenLibrary,
-            modifier = Modifier.weight(1f).testTag("home_quick_library"),
-          )
-          HomeShortcutTile(
-            icon = Icons.Outlined.Download,
-            label = "Descargas",
-            onClick = onOpenDownloads,
-            modifier = Modifier.weight(1f).testTag("home_quick_downloads"),
-          )
-          HomeShortcutTile(
-            icon = Icons.Outlined.Shield,
-            label = "Privacidad",
-            onClick = onOpenPrivacy,
-            modifier = Modifier.weight(1f).testTag("home_quick_privacy"),
-          )
-        }
-
-        // Real saved bookmarks as Safari-style Favorites grid
-        if (bookmarks.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(28.dp))
-          Column(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "Favoritos",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              TextButton(
-                onClick = onOpenLibrary,
-                modifier = Modifier.heightIn(min = 48.dp),
-              ) {
-                Text("Ver todos", style = MaterialTheme.typography.labelMedium)
-              }
-            }
-            val bookmarkRows = remember(bookmarks) { bookmarks.take(8).chunked(4) }
-            bookmarkRows.forEach { rowItems ->
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-              ) {
-                rowItems.forEach { bm ->
-                  BookmarkFavoriteTile(
-                    bookmark = bm,
-                    onClick = { onOpenBookmark(bm) },
-                    modifier = Modifier.weight(1f),
-                  )
-                }
-                repeat(4 - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
-              }
-            }
-          }
-        }
-
-        // Subtle spacer keeping start screen calm and balanced above the fold
-        Spacer(modifier = Modifier.height(if (bookmarks.isEmpty()) 96.dp else 44.dp))
-
-        // Compact Account & Sync card (accessible on scroll or via top-right avatar)
-        Column(
-          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Text(
-            text = "CUENTA Y SINCRONIZACIÓN",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 6.dp),
-          )
-
-          AccountSyncCard(
-            uiState = uiState,
-            onSignInWithGoogle = { onSignInWithGoogle(context) },
-            onSignOut = onSignOut,
-            onRequestSync = onRequestSync,
-            onReopenClaimPrompt = onReopenClaimPrompt,
-            onDismissAuthError = onDismissAuthError,
-            onDismissAuthNotice = onDismissAuthNotice,
-            modifier = Modifier.testTag("status_card_firebase"),
-          )
-
-          // Glass compact utility rows (Safari / iOS 26 style bottom links)
-          Surface(
-            modifier =
-              Modifier.fillMaxWidth()
-                .veyraGlassSurface(cornerRadius = 20.dp, isDark = isDark),
-            shape = RoundedCornerShape(20.dp),
-            color = Color.Transparent,
-          ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-              HomeFooterLinkRow(
-                icon = Icons.Outlined.Settings,
-                label = "Ajustes del navegador",
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("home_quick_settings"),
-              )
-              HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-              )
-              HomeFooterLinkRow(
-                icon = Icons.Outlined.Layers,
-                label = "Apariencia y base técnica",
-                subtitle = "Veyra v${uiState.appVersionName} · GeckoView ${uiState.engineVersion}",
-                onClick = onOpenArchitecture,
-                modifier = Modifier.testTag("open_architecture_button"),
-              )
-            }
-          }
-
-          Spacer(modifier = Modifier.height(16.dp))
         }
       }
-    }
 
-    uiState.pendingUnownedClaim?.let { claim ->
-      ClaimUnownedDataDialog(
-        claim = claim,
-        isBusy = uiState.isClaimBusy,
-        onConfirm = onConfirmClaimUnownedData,
-        onDecline = onDeclineClaimUnownedData,
-      )
+      uiState.pendingUnownedClaim?.let { claim ->
+        ClaimUnownedDataDialog(
+          claim = claim,
+          isBusy = uiState.isClaimBusy,
+          onConfirm = onConfirmClaimUnownedData,
+          onDecline = onDeclineClaimUnownedData,
+        )
+      }
     }
   }
+}
+
+private fun decodeSampledWallpaper(path: String): Bitmap? {
+  if (path.isBlank()) return null
+  val file = File(path)
+  if (!file.exists()) return null
+  return runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sampleSize = 1
+    val maxDim = 1440
+    while ((bounds.outWidth / sampleSize) > maxDim || (bounds.outHeight / sampleSize) > maxDim) {
+      sampleSize *= 2
+    }
+    val decodeOpts =
+      BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+    BitmapFactory.decodeFile(path, decodeOpts)
+  }.getOrNull()
 }
 
 @Composable
@@ -615,42 +747,41 @@ private fun HomeShortcutTile(
   modifier: Modifier = Modifier,
   containerColor: Color = Color.Unspecified,
   iconTint: Color = MaterialTheme.colorScheme.onSurface,
+  labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-  val isDark = VeyraTheme.extendedColors.isDark
+  val tileRadius = VeyraTheme.uiStyle.iconTileRadius() + 4.dp
   Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(18.dp))
+        .clip(RoundedCornerShape(tileRadius))
         .clickable(onClick = onClick)
-        .padding(vertical = 8.dp, horizontal = 4.dp),
+        .padding(vertical = 6.dp, horizontal = 2.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(7.dp),
   ) {
     Surface(
       modifier =
-        Modifier.size(58.dp)
-          .veyraGlassSurface(
-            cornerRadius = 18.dp,
-            isDark = isDark,
-            tintColor = containerColor,
+        Modifier.size(52.dp)
+          .veyraMinimalSurface(
+            cornerRadius = tileRadius,
+            containerColor = containerColor,
           ),
-      shape = RoundedCornerShape(18.dp),
+      shape = RoundedCornerShape(tileRadius),
       color = Color.Transparent,
-      shadowElevation = 3.dp,
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
           imageVector = icon,
           contentDescription = label,
           tint = iconTint,
-          modifier = Modifier.size(23.dp),
+          modifier = Modifier.size(21.dp),
         )
       }
     }
     Text(
       text = label,
-      style = MaterialTheme.typography.labelMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      style = MaterialTheme.typography.labelSmall,
+      color = labelColor,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       textAlign = TextAlign.Center,
@@ -661,17 +792,19 @@ private fun HomeShortcutTile(
 @Composable
 private fun BookmarkFavoriteTile(
   bookmark: BookmarkEntity,
+  labelColor: Color,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val domain = remember(bookmark.url) { UrlInputParser.extractDomain(bookmark.url) }
   val label = bookmark.title.trim().ifBlank { domain.ifBlank { bookmark.url } }
   val tileTint = remember(domain) { bookmarkAccentColor(domain) }
+  val tileRadius = VeyraTheme.uiStyle.iconTileRadius() + 4.dp
 
   Column(
     modifier =
       modifier
-        .clip(RoundedCornerShape(18.dp))
+        .clip(RoundedCornerShape(tileRadius))
         .clickable(onClick = onClick)
         .padding(vertical = 8.dp, horizontal = 4.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -680,67 +813,16 @@ private fun BookmarkFavoriteTile(
     VeyraDomainBadge(
       label = domain.ifBlank { label },
       accentColor = tileTint,
-      size = 56.dp,
-      cornerRadius = 18.dp,
+      size = 54.dp,
+      cornerRadius = tileRadius,
     )
     Text(
       text = label,
       style = MaterialTheme.typography.labelMedium,
-      color = MaterialTheme.colorScheme.onSurface,
+      color = labelColor,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       textAlign = TextAlign.Center,
-    )
-  }
-}
-
-@Composable
-private fun HomeFooterLinkRow(
-  icon: ImageVector,
-  label: String,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-  subtitle: String? = null,
-) {
-  Row(
-    modifier =
-      modifier
-        .fillMaxWidth()
-        .heightIn(min = 56.dp)
-        .clickable(onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-  ) {
-    VeyraIconSquircle(
-      icon = icon,
-      tint = MaterialTheme.colorScheme.primary,
-      size = 34.dp,
-      iconSize = 18.dp,
-      cornerRadius = 10.dp,
-    )
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      if (!subtitle.isNullOrBlank()) {
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
-    Icon(
-      imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-      contentDescription = null,
-      tint = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.size(20.dp),
     )
   }
 }
@@ -805,10 +887,9 @@ private fun AccountSyncCard(
     }
 
   Surface(
-    modifier = modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = modifier.fillMaxWidth().veyraMinimalSurface(),
+    shape = RoundedCornerShape(VeyraTheme.uiStyle.cardRadius()),
+    color = Color.Transparent,
   ) {
     Column(
       modifier = Modifier.fillMaxWidth().padding(16.dp),

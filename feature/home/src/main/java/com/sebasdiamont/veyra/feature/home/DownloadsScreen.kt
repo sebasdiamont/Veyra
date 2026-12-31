@@ -57,7 +57,7 @@ import com.sebasdiamont.veyra.core.data.local.DownloadStatus
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 
 @Composable
@@ -100,7 +100,7 @@ fun DownloadsScreen(
             color = Color.Transparent,
             modifier =
               Modifier.size(48.dp)
-                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+                .veyraMinimalSurface(cornerRadius = 24.dp),
           ) {
             IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("downloads_back_button")) {
               Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
@@ -117,7 +117,7 @@ fun DownloadsScreen(
             color = Color.Transparent,
             modifier =
               Modifier.size(48.dp)
-                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+                .veyraMinimalSurface(cornerRadius = 24.dp),
           ) {
             IconButton(onClick = onOpenDownloadsFolder, modifier = Modifier.testTag("downloads_open_folder_button")) {
               Icon(Icons.Outlined.FolderOpen, contentDescription = "Abrir carpeta Descargas")
@@ -129,7 +129,7 @@ fun DownloadsScreen(
               color = Color.Transparent,
               modifier =
                 Modifier.size(48.dp)
-                  .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+                  .veyraMinimalSurface(cornerRadius = 24.dp),
             ) {
               IconButton(onClick = onClearHistory, modifier = Modifier.testTag("downloads_clear_button")) {
                 Icon(Icons.Outlined.DeleteSweep, contentDescription = "Limpiar historial de descargas")
@@ -144,7 +144,7 @@ fun DownloadsScreen(
               modifier =
                 Modifier.fillMaxWidth()
                   .widthIn(max = 380.dp)
-                  .veyraGlassSurface(cornerRadius = 26.dp, isDark = isDark),
+                  .veyraMinimalSurface(cornerRadius = 26.dp),
               shape = RoundedCornerShape(26.dp),
               color = Color.Transparent,
               contentColor = MaterialTheme.colorScheme.onSurface,
@@ -226,10 +226,9 @@ private fun DownloadsSummaryStrip(
   Surface(
     modifier =
       Modifier.fillMaxWidth()
-        .veyraGlassSurface(
+        .veyraMinimalSurface(
           cornerRadius = 20.dp,
-          isDark = isDark,
-          tintColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
+          containerColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.08f),
         ),
     shape = RoundedCornerShape(20.dp),
     color = Color.Transparent,
@@ -303,7 +302,7 @@ private fun DownloadItemCard(
   Surface(
     modifier =
       Modifier.fillMaxWidth()
-        .veyraGlassSurface(cornerRadius = 20.dp, isDark = isDark)
+        .veyraMinimalSurface(cornerRadius = 20.dp)
         .testTag("download_item_${record.id}"),
     shape = RoundedCornerShape(20.dp),
     color = Color.Transparent,

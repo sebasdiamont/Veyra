@@ -1,6 +1,8 @@
 package com.sebasdiamont.veyra.feature.home
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -22,15 +24,19 @@ import com.sebasdiamont.veyra.core.data.repository.BrowserLibraryRepository
 import com.sebasdiamont.veyra.core.data.repository.BrowserSitePermissionsRepository
 import com.sebasdiamont.veyra.core.data.repository.BrowserTabPersistenceRepository
 import com.sebasdiamont.veyra.core.data.repository.LocalBrowserRepository
+import com.sebasdiamont.veyra.core.engine.ActiveExtensionPopup
 import com.sebasdiamont.veyra.core.engine.ArticleExtractor
+import com.sebasdiamont.veyra.core.engine.BrowserExtensionInfo
 import com.sebasdiamont.veyra.core.engine.BrowserPermissionKind
 import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
 import com.sebasdiamont.veyra.core.engine.BrowserSessionSnapshot
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
 import com.sebasdiamont.veyra.core.engine.GeckoRuntimeProvider
+import com.sebasdiamont.veyra.core.engine.GeckoWebExtensionManager
 import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
+import com.sebasdiamont.veyra.core.engine.PendingExtensionInstallPrompt
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
 import com.sebasdiamont.veyra.core.engine.PermissionDecision
 import com.sebasdiamont.veyra.core.engine.PersistedTabSnapshot
@@ -68,6 +74,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 
+import java.io.File
+import java.io.FileOutputStream
+
 private data class BrowserFeedbackState(
   val inputErrorMessage: String? = null,
   val noticeMessage: String? = null,
@@ -97,6 +106,13 @@ private data class BrowserSystemSlice(
     GeckoRuntimeProvider.defaultTranslationLanguages(),
 )
 
+private data class BrowserExtensionSlice(
+  val extensions: List<BrowserExtensionInfo> = emptyList(),
+  val pendingPrompt: PendingExtensionInstallPrompt? = null,
+  val activePopup: ActiveExtensionPopup? = null,
+  val isBusy: Boolean = false,
+)
+
 private data class RecordedVisitMemo(
   val url: String,
   val recordedAtMillis: Long,
@@ -117,6 +133,7 @@ class BrowserViewModel(
   private val sitePermissionsRepository: BrowserSitePermissionsRepository? = null,
   private val downloadManager: BrowserDownloadManager? = null,
   private val articleExtractor: ArticleExtractor? = null,
+  private val extensionManager: GeckoWebExtensionManager? = null,
 ) : ViewModel() {
 
   private val inputErrorMessageFlow = MutableStateFlow<String?>(null)
@@ -214,6 +231,25 @@ class BrowserViewModel(
       buildSuggestions(query = query, bookmarks = bookmarks, history = history, prefs = prefs)
     }.flowOn(Dispatchers.Default)
 
+  private val extensionSliceFlow =
+    if (extensionManager != null) {
+      combine(
+        extensionManager.extensions,
+        extensionManager.pendingInstallPrompt,
+        extensionManager.activePopup,
+        extensionManager.isBusy,
+      ) { list, prompt, popup, busy ->
+        BrowserExtensionSlice(
+          extensions = list,
+          pendingPrompt = prompt,
+          activePopup = popup,
+          isBusy = busy,
+        )
+      }
+    } else {
+      flowOf(BrowserExtensionSlice())
+    }
+
   val uiState: StateFlow<BrowserUiState> =
     combine(
       combine(sessionManager.snapshot, sessionManager.thumbnailsVersion) { snap, tv -> snap to tv },
@@ -222,7 +258,8 @@ class BrowserViewModel(
       combine(feedbackFlow, overlayStateFlow, suggestionsFlow) { fb, ov, sug ->
         Triple(fb, ov, sug)
       },
-    ) { (snapshot, thumbnailsVersion), library, system, (feedback, overlays, suggestions) ->
+      extensionSliceFlow,
+    ) { (snapshot, thumbnailsVersion), library, system, (feedback, overlays, suggestions), extSlice ->
       BrowserUiState(
         tabs = snapshot.tabs,
         activeTabId = snapshot.activeTabId,
@@ -239,6 +276,10 @@ class BrowserViewModel(
         preferences = system.preferences,
         suggestions = suggestions,
         translationLanguages = system.translationLanguages,
+        extensions = extSlice.extensions,
+        pendingExtensionInstallPrompt = extSlice.pendingPrompt,
+        activeExtensionPopup = extSlice.activePopup,
+        extensionsBusy = extSlice.isBusy,
         readerState = overlays.readerState,
         duplicateDownloadPrompt = overlays.duplicateDownloadPrompt,
         contextMenuState = overlays.contextMenuState,
@@ -281,6 +322,17 @@ class BrowserViewModel(
     viewModelScope.launch {
       sessionManager.snapshot.collect { snapshot ->
         observeSettledVisits(snapshot)
+      }
+    }
+
+    extensionManager?.let { mgr ->
+      viewModelScope.launch {
+        mgr.statusMessage.collect { msg ->
+          if (!msg.isNullOrBlank()) {
+            noticeMessageFlow.value = msg
+            mgr.dismissStatusMessage()
+          }
+        }
       }
     }
 
@@ -876,11 +928,94 @@ class BrowserViewModel(
     }
   }
 
-  // --- Preferences ---
+  // --- Preferences & Wallpaper ---
 
   fun updatePreferences(transform: (BrowserPreferences) -> BrowserPreferences) {
     val store = preferencesStore ?: return
     viewModelScope.launch(ioDispatcher) { store.update(transform) }
+  }
+
+  fun setHomeWallpaperFromUri(context: Context, uri: Uri) {
+    val appContext = context.applicationContext
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      val result =
+        runCatching {
+          val dir = File(appContext.filesDir, "wallpapers").apply { mkdirs() }
+          dir.listFiles()?.forEach { it.delete() }
+          val destFile = File(dir, "home_wallpaper_${System.currentTimeMillis()}.jpg")
+          appContext.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(destFile).use { output -> input.copyTo(output) }
+          } ?: error("No se pudo leer la imagen seleccionada.")
+          destFile.absolutePath
+        }
+      result
+        .onSuccess { path ->
+          store.update { it.copy(homeWallpaperPath = path) }
+          noticeMessageFlow.value = "Fondo de pantalla actualizado."
+        }
+        .onFailure { err ->
+          noticeMessageFlow.value = err.message ?: "No se pudo guardar el fondo."
+        }
+    }
+  }
+
+  fun clearHomeWallpaper(context: Context) {
+    val appContext = context.applicationContext
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      runCatching {
+        File(appContext.filesDir, "wallpapers").listFiles()?.forEach { it.delete() }
+      }
+      store.update { it.copy(homeWallpaperPath = "") }
+      noticeMessageFlow.value = "Fondo eliminado."
+    }
+  }
+
+  // --- GeckoView WebExtensions (Kiwi-style manager & runtime) ---
+
+  fun refreshExtensions() {
+    extensionManager?.ensureRuntimeAndRefresh()
+  }
+
+  fun installExtensionFromUri(uri: String) {
+    extensionManager?.installFromUri(uri)
+  }
+
+  fun installExtensionFromDocument(context: Context, uri: Uri) {
+    extensionManager?.installFromLocalDocument(context, uri)
+  }
+
+  fun setExtensionEnabled(extensionId: String, enabled: Boolean) {
+    extensionManager?.setEnabled(extensionId, enabled)
+  }
+
+  fun setExtensionPrivateAllowed(extensionId: String, allowed: Boolean) {
+    extensionManager?.setAllowedInPrivate(extensionId, allowed)
+  }
+
+  fun uninstallExtension(extensionId: String) {
+    extensionManager?.uninstall(extensionId)
+  }
+
+  fun updateAllExtensions() {
+    extensionManager?.updateAll()
+  }
+
+  fun triggerExtensionAction(extensionId: String) {
+    extensionManager?.triggerAction(extensionId)
+  }
+
+  fun openExtensionOptions(extensionId: String) {
+    extensionManager?.openOptionsPage(extensionId)
+  }
+
+  fun answerExtensionInstallPrompt(allow: Boolean, allowInPrivate: Boolean) {
+    extensionManager?.answerInstallPrompt(allow, allowInPrivate)
+  }
+
+  fun dismissExtensionPopup() {
+    extensionManager?.dismissPopup()
   }
 
   // --- Session Persistence ---
@@ -1141,6 +1276,7 @@ class BrowserViewModel(
     private val sitePermissionsRepository: BrowserSitePermissionsRepository? = null,
     private val downloadManager: BrowserDownloadManager? = null,
     private val articleExtractor: ArticleExtractor? = null,
+    private val extensionManager: GeckoWebExtensionManager? = null,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1159,6 +1295,7 @@ class BrowserViewModel(
         sitePermissionsRepository = sitePermissionsRepository,
         downloadManager = downloadManager,
         articleExtractor = articleExtractor,
+        extensionManager = extensionManager,
       ) as T
     }
   }

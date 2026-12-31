@@ -91,6 +91,57 @@ class BrowserPreferencesAndLibraryTest {
     }
 
   @Test
+  fun `dataStore persists minimalist style, toolbar layout, wallpaper, and extensions flags`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val file = File(context.cacheDir, "prefs_custom_${System.nanoTime()}.preferences_pb")
+      val dataStore =
+        PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+      val store = DataStoreBrowserPreferencesStore(dataStore)
+
+      store.update {
+        it.copy(
+          amoledBlack = true,
+          surfaceStyleKey = "FLAT",
+          cornerStyleKey = "SHARP",
+          compactMode = true,
+          toolbarLayout = com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutMode.BOTTOM_UNIFIED,
+          autoHideToolbar = true,
+          swipeBottomBarSwitchTabs = false,
+          showBarHomeButton = false,
+          showBarForwardButton = false,
+          showBarBookmarksButton = false,
+          showBarExtensionsButton = false,
+          showHomeBrandMark = false,
+          showHomeQuickActions = false,
+          showHomeFavorites = false,
+          homeWallpaperPath = "/tmp/wall.jpg",
+          homeWallpaperDim = 0.55f,
+          extensionsDeveloperMode = true,
+        )
+      }
+      val loaded = store.preferences.first()
+      assertTrue(loaded.amoledBlack)
+      assertEquals("FLAT", loaded.surfaceStyleKey)
+      assertEquals("SHARP", loaded.cornerStyleKey)
+      assertTrue(loaded.compactMode)
+      assertEquals(com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutMode.BOTTOM_UNIFIED, loaded.toolbarLayout)
+      assertTrue(loaded.autoHideToolbar)
+      assertFalse(loaded.swipeBottomBarSwitchTabs)
+      assertFalse(loaded.showBarHomeButton)
+      assertFalse(loaded.showBarForwardButton)
+      assertFalse(loaded.showBarBookmarksButton)
+      assertFalse(loaded.showBarExtensionsButton)
+      assertFalse(loaded.showHomeBrandMark)
+      assertFalse(loaded.showHomeQuickActions)
+      assertFalse(loaded.showHomeFavorites)
+      assertEquals("/tmp/wall.jpg", loaded.homeWallpaperPath)
+      assertEquals(0.55f, loaded.homeWallpaperDim, 0.001f)
+      assertTrue(loaded.extensionsDeveloperMode)
+      file.delete()
+    }
+
+  @Test
   fun `library supports folders, bookmark editing, favorites, reading list dedup, and permission revocation`() =
     runTest(testDispatcher) {
       val context = ApplicationProvider.getApplicationContext<Context>()

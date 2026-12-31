@@ -1,5 +1,9 @@
 package com.sebasdiamont.veyra.feature.home
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -20,11 +24,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,10 +63,13 @@ import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
 import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutMode
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraSectionHeader
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraCornerStyle
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraSurfaceStyle
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
@@ -68,7 +80,11 @@ import kotlinx.coroutines.delay
 fun SettingsScreen(
   preferences: BrowserPreferences,
   translationLanguages: List<TranslationLanguageOption>,
+  extensionCount: Int = 0,
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit,
+  onPickWallpaper: (Uri) -> Unit = {},
+  onClearWallpaper: () -> Unit = {},
+  onOpenExtensions: () -> Unit = {},
   onOpenPrivacy: () -> Unit,
   onNavigateBack: () -> Unit,
   modifier: Modifier = Modifier,
@@ -82,6 +98,14 @@ fun SettingsScreen(
   var fontScaleDraft by remember(preferences.uiFontScale) {
     mutableFloatStateOf(preferences.uiFontScale)
   }
+  var wallpaperDimDraft by remember(preferences.homeWallpaperDim) {
+    mutableFloatStateOf(preferences.homeWallpaperDim)
+  }
+
+  val wallpaperPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri != null) onPickWallpaper(uri)
+    }
 
   LaunchedEffect(customSearchDraft) {
     val trimmed = customSearchDraft.trim()
@@ -123,14 +147,14 @@ fun SettingsScreen(
             color = Color.Transparent,
             modifier =
               Modifier.size(48.dp)
-                .veyraGlassSurface(cornerRadius = 24.dp, isDark = isDark),
+                .veyraMinimalSurface(cornerRadius = 24.dp),
           ) {
             IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
               Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
             }
           }
           Text(
-            "Ajustes",
+            "Ajustes y personalización",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
           )
@@ -140,12 +164,260 @@ fun SettingsScreen(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-          // Search engine
+          // 1. Minimalist Appearance & OLED customization
+          SettingsSectionCard(
+            title = "Apariencia y minimalismo",
+            icon = Icons.Outlined.Palette,
+            tint = MaterialTheme.colorScheme.primary,
+          ) {
+            Text("Tema", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(
+                VeyraThemeMode.SYSTEM to "Sistema",
+                VeyraThemeMode.LIGHT to "Claro",
+                VeyraThemeMode.DARK to "Oscuro",
+              ).forEach { (mode, label) ->
+                FilterChip(
+                  selected = preferences.themeModeKey == mode.name,
+                  onClick = { onUpdatePreferences { it.copy(themeModeKey = mode.name) } },
+                  label = { Text(label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+
+            SettingsSwitchRow("Negro AMOLED puro (en tema oscuro)", preferences.amoledBlack) { v ->
+              onUpdatePreferences { it.copy(amoledBlack = v) }
+            }
+
+            Text("Color de acento", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VeyraAccentPalette.entries.forEach { palette ->
+                val swatch = palette.swatchColor(isDark)
+                val isSelected = preferences.accentColorKey == palette.name
+                FilterChip(
+                  selected = isSelected,
+                  onClick = { onUpdatePreferences { it.copy(accentColorKey = palette.name) } },
+                  leadingIcon = {
+                    Box(
+                      modifier =
+                        Modifier.size(16.dp)
+                          .clip(CircleShape)
+                          .background(swatch)
+                          .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color =
+                              if (isSelected) MaterialTheme.colorScheme.onSurface
+                              else MaterialTheme.colorScheme.outlineVariant,
+                            shape = CircleShape,
+                          ),
+                    )
+                  },
+                  label = { Text(palette.label) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("accent_chip_${palette.name}"),
+                )
+              }
+            }
+
+            Text("Estilo de superficie", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VeyraSurfaceStyle.entries.forEach { style ->
+                FilterChip(
+                  selected = preferences.surfaceStyleKey == style.name,
+                  onClick = { onUpdatePreferences { it.copy(surfaceStyleKey = style.name) } },
+                  label = { Text(style.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+
+            Text("Bordes", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VeyraCornerStyle.entries.forEach { corner ->
+                FilterChip(
+                  selected = preferences.cornerStyleKey == corner.name,
+                  onClick = { onUpdatePreferences { it.copy(cornerStyleKey = corner.name) } },
+                  label = { Text(corner.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+
+            HorizontalDivider()
+            SettingsSwitchRow("Modo compacto", preferences.compactMode) { v ->
+              onUpdatePreferences { it.copy(compactMode = v) }
+            }
+            SettingsSwitchRow("Animaciones de interfaz", preferences.animationsEnabled) { v ->
+              onUpdatePreferences { it.copy(animationsEnabled = v) }
+            }
+
+            Column {
+              Text(
+                text = "Tamaño del texto de la interfaz: ${(fontScaleDraft * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyMedium,
+              )
+              Slider(
+                value = fontScaleDraft,
+                onValueChange = { fontScaleDraft = it },
+                onValueChangeFinished = {
+                  val committed = fontScaleDraft
+                  if (committed != preferences.uiFontScale) {
+                    onUpdatePreferences { it.copy(uiFontScale = committed) }
+                  }
+                },
+                valueRange = 0.85f..1.25f,
+                steps = 7,
+              )
+            }
+          }
+
+          // 2. Toolbar Layout & Gestures (Via / Arc / Safari / Chrome)
+          SettingsSectionCard(
+            title = "Barras y navegación táctil",
+            icon = Icons.Outlined.ViewAgenda,
+            tint = MaterialTheme.colorScheme.secondary,
+          ) {
+            Text("Disposición de barra", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              ToolbarLayoutMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = preferences.toolbarLayout == mode,
+                  onClick = { onUpdatePreferences { it.copy(toolbarLayout = mode) } },
+                  label = { Text(mode.label) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("toolbar_layout_${mode.name}"),
+                )
+              }
+            }
+
+            HorizontalDivider()
+            SettingsSwitchRow("Auto-ocultar barra inferior al leer", preferences.autoHideToolbar) { v ->
+              onUpdatePreferences { it.copy(autoHideToolbar = v) }
+            }
+            SettingsSwitchRow("Deslizar barra para cambiar pestaña", preferences.swipeBottomBarSwitchTabs) { v ->
+              onUpdatePreferences { it.copy(swipeBottomBarSwitchTabs = v) }
+            }
+            SettingsSwitchRow("Botón Inicio en barra superior", preferences.showBarHomeButton) { v ->
+              onUpdatePreferences { it.copy(showBarHomeButton = v) }
+            }
+            SettingsSwitchRow("Botón Adelante en barra inferior", preferences.showBarForwardButton) { v ->
+              onUpdatePreferences { it.copy(showBarForwardButton = v) }
+            }
+            SettingsSwitchRow("Botón Marcadores en barra inferior", preferences.showBarBookmarksButton) { v ->
+              onUpdatePreferences { it.copy(showBarBookmarksButton = v) }
+            }
+            SettingsSwitchRow("Botón rápido Extensiones en barra", preferences.showBarExtensionsButton) { v ->
+              onUpdatePreferences { it.copy(showBarExtensionsButton = v) }
+            }
+          }
+
+          // 3. Start Page Modules & Custom Wallpaper
+          SettingsSectionCard(
+            title = "Pantalla de inicio y fondo",
+            icon = Icons.Outlined.Home,
+            tint = MaterialTheme.colorScheme.tertiary,
+          ) {
+            SettingsSwitchRow("Mostrar logo de Veyra", preferences.showHomeBrandMark) { v ->
+              onUpdatePreferences { it.copy(showHomeBrandMark = v) }
+            }
+            SettingsSwitchRow("Mostrar accesos rápidos", preferences.showHomeQuickActions) { v ->
+              onUpdatePreferences { it.copy(showHomeQuickActions = v) }
+            }
+            SettingsSwitchRow("Mostrar favoritos guardados", preferences.showHomeFavorites) { v ->
+              onUpdatePreferences { it.copy(showHomeFavorites = v) }
+            }
+            HorizontalDivider()
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              FilledTonalButton(
+                onClick = {
+                  wallpaperPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                  )
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_pick_wallpaper_button"),
+              ) {
+                Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Elegir fondo")
+              }
+              if (preferences.homeWallpaperPath.isNotBlank()) {
+                OutlinedButton(
+                  onClick = onClearWallpaper,
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("settings_clear_wallpaper_button"),
+                ) {
+                  Text("Quitar")
+                }
+              }
+            }
+            if (preferences.homeWallpaperPath.isNotBlank()) {
+              Column {
+                Text(
+                  text = "Oscurecimiento del fondo: ${(wallpaperDimDraft * 100).toInt()}%",
+                  style = MaterialTheme.typography.bodyMedium,
+                )
+                Slider(
+                  value = wallpaperDimDraft,
+                  onValueChange = { wallpaperDimDraft = it },
+                  onValueChangeFinished = {
+                    val committed = wallpaperDimDraft
+                    if (committed != preferences.homeWallpaperDim) {
+                      onUpdatePreferences { it.copy(homeWallpaperDim = committed) }
+                    }
+                  },
+                  valueRange = 0f..0.85f,
+                )
+              }
+            }
+          }
+
+          // 4. Extensions Shortcut
+          SettingsSectionCard(
+            title = "Extensiones (.xpi)",
+            icon = Icons.Outlined.Extension,
+            tint = MaterialTheme.colorScheme.primary,
+          ) {
+            Text(
+              text =
+                if (extensionCount == 0) "Instala complementos reales en GeckoView (uBlock Origin, Dark Reader, archivos .xpi locales o URL)."
+                else "$extensionCount extensiones instaladas en el motor GeckoView.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+              onClick = onOpenExtensions,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_extensions_button"),
+            ) {
+              Icon(Icons.Outlined.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.size(8.dp))
+              Text("Gestionar extensiones")
+            }
+          }
+
+          // 5. Search Engine
           SettingsSectionCard(
             title = "Motor de búsqueda",
             icon = Icons.Outlined.Search,
             tint = MaterialTheme.colorScheme.primary,
-            isDark = isDark,
           ) {
             val engineOptions =
               listOf(
@@ -180,12 +452,11 @@ fun SettingsScreen(
             }
           }
 
-          // Navigation & Startup
+          // 6. Navigation & Startup
           SettingsSectionCard(
             title = "Inicio y navegación",
             icon = Icons.Outlined.Public,
             tint = MaterialTheme.colorScheme.tertiary,
-            isDark = isDark,
           ) {
             OutlinedTextField(
               value = homePageDraft,
@@ -245,12 +516,11 @@ fun SettingsScreen(
             }
           }
 
-          // Translation default
+          // 7. Translation default
           SettingsSectionCard(
             title = "Idioma de traducción predeterminado",
             icon = Icons.Outlined.Translate,
             tint = MaterialTheme.colorScheme.secondary,
-            isDark = isDark,
           ) {
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -267,90 +537,7 @@ fun SettingsScreen(
             }
           }
 
-          // Appearance
-          SettingsSectionCard(
-            title = "Apariencia",
-            icon = Icons.Outlined.Palette,
-            tint = MaterialTheme.colorScheme.primary,
-            isDark = isDark,
-          ) {
-            Text("Tema", style = MaterialTheme.typography.labelLarge)
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              listOf(
-                VeyraThemeMode.SYSTEM to "Sistema",
-                VeyraThemeMode.LIGHT to "Claro",
-                VeyraThemeMode.DARK to "Oscuro",
-              ).forEach { (mode, label) ->
-                FilterChip(
-                  selected = preferences.themeModeKey == mode.name,
-                  onClick = { onUpdatePreferences { it.copy(themeModeKey = mode.name) } },
-                  label = { Text(label) },
-                  modifier = Modifier.heightIn(min = 48.dp),
-                )
-              }
-            }
-
-            Text("Color de acento", style = MaterialTheme.typography.labelLarge)
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              VeyraAccentPalette.entries.forEach { palette ->
-                val swatch = palette.swatchColor(isDark)
-                val isSelected = preferences.accentColorKey == palette.name
-                FilterChip(
-                  selected = isSelected,
-                  onClick = { onUpdatePreferences { it.copy(accentColorKey = palette.name) } },
-                  leadingIcon = {
-                    Box(
-                      modifier =
-                        Modifier.size(16.dp)
-                          .clip(CircleShape)
-                          .background(swatch)
-                          .border(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color =
-                              if (isSelected) MaterialTheme.colorScheme.onSurface
-                              else Color.White.copy(alpha = 0.4f),
-                            shape = CircleShape,
-                          ),
-                    )
-                  },
-                  label = { Text(palette.label) },
-                  modifier = Modifier.heightIn(min = 48.dp).testTag("accent_chip_${palette.name}"),
-                )
-              }
-            }
-
-            HorizontalDivider()
-            SettingsSwitchRow("Animaciones de interfaz", preferences.animationsEnabled) { v ->
-              onUpdatePreferences { it.copy(animationsEnabled = v) }
-            }
-
-            Column {
-              Text(
-                text = "Tamaño del texto de la interfaz: ${(fontScaleDraft * 100).toInt()}%",
-                style = MaterialTheme.typography.bodyMedium,
-              )
-              Slider(
-                value = fontScaleDraft,
-                onValueChange = { fontScaleDraft = it },
-                onValueChangeFinished = {
-                  val committed = fontScaleDraft
-                  if (committed != preferences.uiFontScale) {
-                    onUpdatePreferences { it.copy(uiFontScale = committed) }
-                  }
-                },
-                valueRange = 0.85f..1.25f,
-                steps = 7,
-              )
-            }
-          }
-
-          // Privacy shortcut
+          // 8. Privacy shortcut
           OutlinedButton(
             onClick = onOpenPrivacy,
             shape = RoundedCornerShape(18.dp),
@@ -371,14 +558,11 @@ private fun SettingsSectionCard(
   title: String,
   icon: ImageVector,
   tint: Color,
-  isDark: Boolean,
   content: @Composable () -> Unit,
 ) {
   Surface(
-    modifier =
-      Modifier.fillMaxWidth()
-        .veyraGlassSurface(cornerRadius = 22.dp, isDark = isDark),
-    shape = RoundedCornerShape(22.dp),
+    modifier = Modifier.fillMaxWidth().veyraMinimalSurface(),
+    shape = RoundedCornerShape(VeyraTheme.uiStyle.cardRadius()),
     color = Color.Transparent,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {

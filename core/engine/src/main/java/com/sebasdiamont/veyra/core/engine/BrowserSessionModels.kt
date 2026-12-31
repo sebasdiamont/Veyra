@@ -346,6 +346,8 @@ interface BrowserSessionCallbacks {
 
   fun onPermissionPromptRequested(prompt: PendingPermissionPrompt) = Unit
 
+  fun onXpiExtensionRequested(uri: String) = Unit
+
   fun resolveStoredPermission(origin: String, kind: BrowserPermissionKind): PermissionDecision =
     PermissionDecision.ASK
 

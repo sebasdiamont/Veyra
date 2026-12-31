@@ -23,6 +23,7 @@ import com.sebasdiamont.veyra.core.engine.BrowserSessionCallbacks
 import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.GeckoRuntimeProvider
+import com.sebasdiamont.veyra.core.engine.GeckoWebExtensionManager
 import com.sebasdiamont.veyra.core.engine.IncomingDownload
 import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
 import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
@@ -64,6 +65,8 @@ sealed interface BrowserEngineEvent {
   data class ExternalAppUriRequested(val uri: String) : BrowserEngineEvent
 
   data class PermissionPromptRequested(val prompt: PendingPermissionPrompt) : BrowserEngineEvent
+
+  data class XpiExtensionRequested(val uri: String) : BrowserEngineEvent
 }
 
 /** Manual constructor DI container keeping module wiring transparent and annotation-free. */
@@ -111,6 +114,10 @@ class VeyraAppContainer(context: Context) {
         _browserEvents.tryEmit(BrowserEngineEvent.PermissionPromptRequested(prompt))
       }
 
+      override fun onXpiExtensionRequested(uri: String) {
+        _browserEvents.tryEmit(BrowserEngineEvent.XpiExtensionRequested(uri))
+      }
+
       override fun resolveStoredPermission(
         origin: String,
         kind: BrowserPermissionKind,
@@ -146,6 +153,15 @@ class VeyraAppContainer(context: Context) {
     BrowserSessionManager(
       runtimeProvider = geckoRuntimeProvider,
       sessionCallbacks = sessionCallbacks,
+    )
+  }
+
+  val webExtensionManager: GeckoWebExtensionManager by lazy {
+    GeckoWebExtensionManager(
+      runtimeProvider = geckoRuntimeProvider,
+      onOpenExtensionTab = { url, makeActive ->
+        browserSessionManager.createTab(initialUrl = url, select = makeActive)
+      },
     )
   }
 

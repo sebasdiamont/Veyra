@@ -67,7 +67,7 @@ import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraDomainBadge
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraIconSquircle
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
-import com.sebasdiamont.veyra.core.designsystem.component.veyraGlassSurface
+import com.sebasdiamont.veyra.core.designsystem.component.veyraMinimalSurface
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import java.text.SimpleDateFormat
@@ -322,13 +322,12 @@ private fun BookmarksTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         items(filtered, key = { it.id }, contentType = { "bookmark" }) { bm ->
-          val isDark = VeyraTheme.extendedColors.isDark
           val domain = remember(bm.url) { UrlInputParser.extractDomain(bm.url).ifBlank { bm.url } }
           val accent = remember(domain) { libraryDomainAccent(domain) }
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .veyraMinimalSurface(cornerRadius = 18.dp)
                 .clickable { onOpen(bm) }
                 .testTag("library_bookmark_${bm.id}"),
             shape = RoundedCornerShape(18.dp),
@@ -429,11 +428,10 @@ private fun ReadingListTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         items(filtered, key = { it.id }, contentType = { "reading" }) { item ->
-          val isDark = VeyraTheme.extendedColors.isDark
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .veyraMinimalSurface(cornerRadius = 18.dp)
                 .clickable { onOpen(item) }
                 .testTag("reading_item_${item.id}"),
             shape = RoundedCornerShape(18.dp),
@@ -522,13 +520,12 @@ private fun HistoryTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         items(filtered, key = { it.id }, contentType = { "history" }) { entry ->
-          val isDark = VeyraTheme.extendedColors.isDark
           val domain = remember(entry.url) { UrlInputParser.extractDomain(entry.url).ifBlank { entry.url } }
           val accent = remember(domain) { libraryDomainAccent(domain) }
           Surface(
             modifier =
               Modifier.fillMaxWidth()
-                .veyraGlassSurface(cornerRadius = 18.dp, isDark = isDark)
+                .veyraMinimalSurface(cornerRadius = 18.dp)
                 .clickable { onOpen(entry) }
                 .testTag("history_item_${entry.id}"),
             shape = RoundedCornerShape(18.dp),
