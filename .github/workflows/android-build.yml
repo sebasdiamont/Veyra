@@ -3,16 +3,30 @@ name: Build Veyra APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publicar APK en GitHub Release'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
 
 jobs:
   build-debug:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -201,7 +215,9 @@ jobs:
           echo "app/google-services.json restored for Google Services Plugin."
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug -PtargetAbi=arm64-v8a --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PtargetAbi=arm64-v8a --stacktrace
 
       - name: Verify final APK signing fingerprints
         run: |
@@ -247,28 +263,68 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+  publish-release:
+    needs: build-debug
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Veyra Debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Veyra-Debug.apk
+          path: release-apk
+
       - name: Publish raw APK to GitHub Release (no ZIP)
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "${APK_PATH}" ]; then
-            echo "::error::Expected APK not found at ${APK_PATH}."
+          APK_PATH=$(find release-apk -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
+            echo "::error::Expected APK not found under release-apk/."
             exit 1
           fi
 
           VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
           VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
-          TAG="v${VERSION_NAME:-0.0.0}-b${VERSION_CODE:-0}"
+
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+            IS_PRERELEASE="false"
+            if printf '%s' "${TAG}" | grep -Eq '(alpha|beta|rc|dev|pre)'; then
+              IS_PRERELEASE="true"
+            fi
+          else
+            TAG="v${VERSION_NAME:-0.0.0}-b${VERSION_CODE:-0}"
+            IS_PRERELEASE="true"
+          fi
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_PATH}" --clobber
           else
-            gh release create "${TAG}" "${APK_PATH}" \
-              --title "Veyra v${VERSION_NAME} (build ${VERSION_CODE})" \
-              --notes "APK de prueba directa (sin ZIP). Firmas SHA-1 y SHA-256 verificadas." \
-              --prerelease
+            CREATE_ARGS=(
+              "${TAG}" "${APK_PATH}"
+              --title "Veyra ${TAG} (build ${VERSION_CODE:-0})"
+              --notes "APK de prueba directa (sin ZIP). Firmas SHA-1 y SHA-256 verificadas."
+            )
+            if [ "${EVENT_NAME}" != "push" ]; then
+              CREATE_ARGS+=(--target "${TARGET_SHA}")
+            fi
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
           fi
 
           RELEASE_URL=$(gh release view "${TAG}" --json url --jq '.url')
