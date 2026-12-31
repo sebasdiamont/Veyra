@@ -39,6 +39,30 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Restore app/google-services.json from GitHub Secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "app/google-services.json already exists in workspace."
+            exit 0
+          fi
+          if [ -z "${GOOGLE_SERVICES_JSON}" ]; then
+            echo "::error::Missing GOOGLE_SERVICES_JSON secret in GitHub Actions (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          mkdir -p app
+          if printf '%s' "${GOOGLE_SERVICES_JSON}" | python3 -c "import json, sys; json.load(sys.stdin)" >/dev/null 2>&1; then
+            printf '%s\n' "${GOOGLE_SERVICES_JSON}" > app/google-services.json
+          elif printf '%s' "${GOOGLE_SERVICES_JSON}" | tr -d '\r\n' | base64 -d > app/google-services.json 2>/dev/null && python3 -c "import json; json.load(open('app/google-services.json'))" >/dev/null 2>&1; then
+            :
+          else
+            rm -f app/google-services.json
+            echo "::error::Secret GOOGLE_SERVICES_JSON is neither valid JSON nor valid Base64-encoded JSON."
+            exit 1
+          fi
+          echo "app/google-services.json restored for Google Services Plugin."
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
