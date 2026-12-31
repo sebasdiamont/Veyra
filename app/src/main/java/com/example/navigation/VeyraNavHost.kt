@@ -180,6 +180,17 @@ fun VeyraNavHost(
         onDismissAuthError = onDismissAuthError,
         onDismissAuthNotice = onDismissAuthNotice,
         openTabCount = browserUiState.tabCount,
+        searchEngineName =
+          com.sebasdiamont.veyra.core.engine.SearchEngineConfig.fromKey(
+              browserUiState.preferences.searchEngineKey,
+              browserUiState.preferences.customSearchTemplate,
+            )
+            .name,
+        bookmarks = browserUiState.bookmarks,
+        onOpenBookmark = { bm ->
+          onOpenBookmark(bm)
+          navigateToBrowser()
+        },
         onSubmitBrowserInput = { input ->
           val accepted = onSubmitBrowserInput(input)
           if (accepted) navigateToBrowser()
@@ -204,13 +215,14 @@ fun VeyraNavHost(
     composable<BrowserRoute> {
       BackHandler(
         enabled =
-          browserUiState.readerState.isOpen || browserUiState.activeTab?.canGoBack == true
+          browserUiState.readerState.isOpen || browserUiState.canGoBackActiveTab
       ) {
         onBrowserGoBack()
       }
 
       BrowserScreen(
         uiState = browserUiState,
+        animationsEnabled = animationsEnabled,
         resolveGeckoSession = resolveGeckoSession,
         thumbnailProvider = thumbnailProvider,
         onStoreThumbnail = onStoreThumbnail,

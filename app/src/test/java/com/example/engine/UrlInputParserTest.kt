@@ -105,7 +105,7 @@ class UrlInputParserTest {
     assertEquals(
       UrlParseResult.Search(
         query = "navegador android kotlin",
-        url = "https://duckduckgo.com/?q=navegador%20android%20kotlin",
+        url = "https://www.google.com/search?q=navegador%20android%20kotlin",
       ),
       defaultSearch,
     )
@@ -114,7 +114,7 @@ class UrlInputParserTest {
     assertEquals(
       UrlParseResult.Search(
         query = "veyra",
-        url = "https://duckduckgo.com/?q=veyra",
+        url = "https://www.google.com/search?q=veyra",
       ),
       singleWord,
     )

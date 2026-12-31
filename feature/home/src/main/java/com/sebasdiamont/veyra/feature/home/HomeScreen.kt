@@ -2,15 +2,13 @@ package com.sebasdiamont.veyra.feature.home
 
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,15 +21,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -45,10 +44,9 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
@@ -56,7 +54,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -69,13 +66,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -86,18 +84,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraBrandMark
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraStatusPill
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
-import com.sebasdiamont.veyra.core.engine.BrowserEngineState
+import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import com.sebasdiamont.veyra.core.sync.AuthSessionState
 import com.sebasdiamont.veyra.core.sync.SyncStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -114,6 +116,9 @@ fun HomeScreen(
   onDismissAuthError: () -> Unit = {},
   onDismissAuthNotice: () -> Unit = {},
   openTabCount: Int = 0,
+  searchEngineName: String = "Google",
+  bookmarks: List<BookmarkEntity> = emptyList(),
+  onOpenBookmark: (BookmarkEntity) -> Unit = {},
   onSubmitBrowserInput: (String) -> Boolean = { false },
   onOpenBrowser: () -> Unit = {},
   onOpenPrivateTab: () -> Unit = {},
@@ -125,403 +130,438 @@ fun HomeScreen(
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
-  var visible by remember { mutableStateOf(false) }
+  val scrollState = rememberScrollState()
+  val coroutineScope = rememberCoroutineScope()
+
   var omniboxText by remember { mutableStateOf("") }
   var isOmniboxFocused by remember { mutableStateOf(false) }
   var omniboxError by remember { mutableStateOf<String?>(null) }
-  LaunchedEffect(Unit) { visible = true }
+
+  val signedIn = uiState.authSessionState as? AuthSessionState.SignedIn
+  val accountInitial =
+    signedIn?.let {
+      (it.displayName?.trim()?.firstOrNull() ?: it.email?.trim()?.firstOrNull())?.uppercaseChar()
+    }
+  val syncDotColor =
+    when {
+      uiState.syncStatus is SyncStatus.Syncing -> MaterialTheme.colorScheme.primary
+      !uiState.isOnline || uiState.syncStatus is SyncStatus.Offline -> MaterialTheme.colorScheme.outline
+      uiState.syncStatus is SyncStatus.Error -> MaterialTheme.colorScheme.error
+      signedIn != null -> MaterialTheme.colorScheme.tertiary
+      else -> null
+    }
+
+  val submitOmnibox = {
+    val query = omniboxText.trim()
+    if (query.isEmpty()) {
+      focusManager.clearFocus()
+      onOpenBrowser()
+    } else if (onSubmitBrowserInput(query)) {
+      omniboxError = null
+      omniboxText = ""
+      focusManager.clearFocus()
+    } else {
+      omniboxError = "Dirección no válida o esquema no permitido."
+    }
+  }
 
   VeyraAmbientBackground(modifier = modifier) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
       Column(
         modifier =
           Modifier.fillMaxSize()
-            .widthIn(max = 600.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+            .widthIn(max = 580.dp)
+            .verticalScroll(scrollState)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        // Header bar
+        // Minimal Chrome/Safari top utility bar
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            VeyraBrandMark(contentDescription = "Logotipo de Veyra", size = 40.dp)
-            Column {
-              Text(
-                text = "Veyra",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-              )
-              Text(
-                text = "v${uiState.appVersionName} · base modular",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-
           IconButton(
             onClick = onCycleThemeMode,
             modifier = Modifier.testTag("home_theme_toggle_button"),
           ) {
             AnimatedContent(
               targetState = themeMode,
-              transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
+              transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
               label = "theme_icon_transition",
             ) { mode ->
               val (icon, desc) =
                 when (mode) {
-                  VeyraThemeMode.SYSTEM ->
-                    Icons.Rounded.BrightnessAuto to "Tema automático del sistema"
-                  VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro activo"
-                  VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro activo"
+                  VeyraThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto to "Tema automático"
+                  VeyraThemeMode.LIGHT -> Icons.Outlined.LightMode to "Tema claro"
+                  VeyraThemeMode.DARK -> Icons.Outlined.DarkMode to "Tema oscuro"
                 }
               Icon(
                 imageVector = icon,
                 contentDescription = desc,
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
               )
             }
           }
-        }
 
-        // Hero identity section
-        AnimatedVisibility(
-          visible = visible,
-          enter =
-            fadeIn(tween(320)) +
-              slideInVertically(
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { it / 6 },
-              ),
-        ) {
-          Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            VeyraStatusPill(
-              label = "ESQUELETO DE PRODUCCIÓN",
-              dotColor = MaterialTheme.colorScheme.primary,
-              containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-              contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-
-            Text(
-              text = "Una web más clara,\nsin ruido.",
-              style = MaterialTheme.typography.displayMedium,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
-
-            Text(
-              text =
-                "Pantalla inicial provisional. La arquitectura base con GeckoView, Room y " +
-                  "contratos de sincronización ya está lista para crecer por módulos.",
-              style = MaterialTheme.typography.bodyLarge,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            IconButton(
+              onClick = onOpenSettings,
+              modifier = Modifier.testTag("home_top_settings_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = "Ajustes",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+            IconButton(
+              onClick = {
+                coroutineScope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
+              },
+              modifier = Modifier.testTag("home_account_avatar_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Surface(
+                  modifier = Modifier.size(32.dp),
+                  shape = CircleShape,
+                  color =
+                    if (signedIn != null) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                  border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    if (accountInitial != null) {
+                      Text(
+                        text = accountInitial.toString(),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      )
+                    } else {
+                      Icon(
+                        imageVector = Icons.Outlined.AccountCircle,
+                        contentDescription = "Cuenta y sincronización",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                      )
+                    }
+                  }
+                }
+                if (syncDotColor != null) {
+                  Box(
+                    modifier =
+                      Modifier.align(Alignment.BottomEnd)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(1.5.dp)
+                        .clip(CircleShape)
+                        .background(syncDotColor)
+                  )
+                }
+              }
+            }
           }
         }
 
-        // Interactive omnibox connected to GeckoView BrowserScreen
-        AnimatedVisibility(
-          visible = visible,
-          enter =
-            fadeIn(tween(360, delayMillis = 60)) +
-              slideInVertically(
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { it / 5 },
-              ),
+        Spacer(modifier = Modifier.height(52.dp))
+
+        // Clean centered Chrome/Safari brand mark + wordmark
+        VeyraBrandMark(contentDescription = "Veyra", size = 64.dp)
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+          text = "Veyra",
+          style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.SemiBold),
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // Floating pill search & URL omnibox
+        Column(
+          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(
-              modifier =
-                Modifier.fillMaxWidth()
-                  .heightIn(min = 52.dp)
-                  .testTag("provisional_omnibox_preview"),
-              shape = CircleShape,
-              color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-              border =
-                BorderStroke(
-                  width = if (isOmniboxFocused) 1.5.dp else 1.dp,
-                  color =
-                    if (omniboxError != null) {
-                      MaterialTheme.colorScheme.error
-                    } else if (isOmniboxFocused) {
-                      MaterialTheme.colorScheme.primary
-                    } else {
-                      MaterialTheme.colorScheme.outlineVariant
-                    },
-                ),
-              tonalElevation = 2.dp,
+          Surface(
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .testTag("provisional_omnibox_preview"),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+            shadowElevation = if (isOmniboxFocused) 6.dp else 2.dp,
+            border =
+              BorderStroke(
+                width = if (isOmniboxFocused) 1.5.dp else 0.75.dp,
+                color =
+                  when {
+                    omniboxError != null -> MaterialTheme.colorScheme.error
+                    isOmniboxFocused -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                  },
+              ),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              Icon(
+                imageVector = if (omniboxText.isBlank()) Icons.Rounded.Search else Icons.Rounded.Lock,
+                contentDescription = "Buscar o escribir dirección web",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Box(
+                modifier = Modifier.weight(1f).padding(vertical = 16.dp),
+                contentAlignment = Alignment.CenterStart,
               ) {
-                Icon(
-                  imageVector =
-                    if (omniboxText.isBlank()) Icons.Rounded.Search else Icons.Rounded.Lock,
-                  contentDescription = "Buscar o escribir dirección web",
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(18.dp),
+                if (omniboxText.isEmpty()) {
+                  Text(
+                    text = "Buscar en $searchEngineName o escribir URL",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                BasicTextField(
+                  value = omniboxText,
+                  onValueChange = { next ->
+                    omniboxText = next
+                    if (omniboxError != null) omniboxError = null
+                  },
+                  singleLine = true,
+                  textStyle =
+                    MaterialTheme.typography.bodyLarge.copy(
+                      color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                  cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                  keyboardOptions =
+                    KeyboardOptions(
+                      keyboardType = KeyboardType.Uri,
+                      imeAction = ImeAction.Go,
+                    ),
+                  keyboardActions = KeyboardActions(onGo = { submitOmnibox() }),
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .onFocusChanged { isOmniboxFocused = it.isFocused }
+                      .testTag("home_omnibox_input"),
                 )
-                Box(
-                  modifier = Modifier.weight(1f).padding(vertical = 14.dp),
-                  contentAlignment = Alignment.CenterStart,
+              }
+              if (omniboxText.isNotEmpty()) {
+                IconButton(onClick = { omniboxText = "" }) {
+                  Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Limpiar búsqueda",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+              IconButton(
+                onClick = submitOmnibox,
+                modifier = Modifier.testTag("home_omnibox_submit_button"),
+              ) {
+                Surface(
+                  modifier = Modifier.size(34.dp),
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                 ) {
-                  if (omniboxText.isEmpty()) {
-                    Text(
-                      text = "Buscar o escribir dirección web",
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                      contentDescription = if (omniboxText.isBlank()) "Abrir navegador" else "Navegar",
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(18.dp),
                     )
                   }
-                  BasicTextField(
-                    value = omniboxText,
-                    onValueChange = { next ->
-                      omniboxText = next
-                      if (omniboxError != null) omniboxError = null
-                    },
-                    singleLine = true,
-                    textStyle =
-                      MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                      ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions =
-                      KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Go,
-                      ),
-                    keyboardActions =
-                      KeyboardActions(
-                        onGo = {
-                          val query = omniboxText.trim()
-                          if (query.isEmpty()) {
-                            focusManager.clearFocus()
-                            onOpenBrowser()
-                          } else if (onSubmitBrowserInput(query)) {
-                            omniboxError = null
-                            omniboxText = ""
-                            focusManager.clearFocus()
-                          } else {
-                            omniboxError = "Dirección no válida o esquema no permitido."
-                          }
-                        },
-                      ),
-                    modifier =
-                      Modifier.fillMaxWidth()
-                        .onFocusChanged { isOmniboxFocused = it.isFocused }
-                        .testTag("home_omnibox_input"),
-                  )
                 }
-                IconButton(
-                  onClick = {
-                    val query = omniboxText.trim()
-                    if (query.isEmpty()) {
-                      focusManager.clearFocus()
-                      onOpenBrowser()
-                    } else if (onSubmitBrowserInput(query)) {
-                      omniboxError = null
-                      omniboxText = ""
-                      focusManager.clearFocus()
-                    } else {
-                      omniboxError = "Dirección no válida o esquema no permitido."
-                    }
-                  },
-                  modifier = Modifier.testTag("home_omnibox_submit_button"),
+              }
+            }
+          }
+
+          if (omniboxError != null) {
+            Text(
+              text = omniboxError.orEmpty(),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.padding(start = 18.dp).testTag("home_omnibox_error_text"),
+            )
+          } else if (openTabCount > 0) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+              Surface(
+                onClick = onOpenBrowser,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_open_browser_button"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                   Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription =
-                      if (omniboxText.isBlank()) "Abrir navegador" else "Navegar",
+                    imageVector = Icons.Outlined.Public,
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(16.dp),
                   )
-                }
-              }
-            }
-
-            if (omniboxError != null) {
-              Text(
-                text = omniboxError.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = 16.dp).testTag("home_omnibox_error_text"),
-              )
-            } else if (openTabCount > 0) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.End,
-              ) {
-                TextButton(
-                  onClick = onOpenBrowser,
-                  modifier =
-                    Modifier.heightIn(min = 48.dp).testTag("home_open_browser_button"),
-                ) {
                   Text(
                     text =
-                      if (openTabCount == 1) {
-                        "Volver a 1 pestaña abierta"
-                      } else {
-                        "Volver a $openTabCount pestañas abiertas"
-                      },
+                      if (openTabCount == 1) "Continuar en 1 pestaña"
+                      else "Continuar en $openTabCount pestañas",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                   )
                 }
               }
             }
+          }
+        }
 
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // Safari/Chrome 4-column Quick Access squircle grid
+        Row(
+          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+          horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+          HomeShortcutTile(
+            icon = Icons.Outlined.VisibilityOff,
+            label = "Privado",
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            iconTint = MaterialTheme.colorScheme.primary,
+            onClick = onOpenPrivateTab,
+            modifier = Modifier.weight(1f).testTag("home_quick_private"),
+          )
+          HomeShortcutTile(
+            icon = Icons.Outlined.Bookmarks,
+            label = "Biblioteca",
+            onClick = onOpenLibrary,
+            modifier = Modifier.weight(1f).testTag("home_quick_library"),
+          )
+          HomeShortcutTile(
+            icon = Icons.Outlined.Download,
+            label = "Descargas",
+            onClick = onOpenDownloads,
+            modifier = Modifier.weight(1f).testTag("home_quick_downloads"),
+          )
+          HomeShortcutTile(
+            icon = Icons.Outlined.Shield,
+            label = "Privacidad",
+            onClick = onOpenPrivacy,
+            modifier = Modifier.weight(1f).testTag("home_quick_privacy"),
+          )
+        }
+
+        // Real saved bookmarks as Safari-style Favorites grid
+        if (bookmarks.isNotEmpty()) {
+          Spacer(modifier = Modifier.height(28.dp))
+          Column(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
             Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              AssistChip(
-                onClick = onOpenPrivateTab,
-                label = { Text("Privado") },
-                leadingIcon = {
-                  Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_private"),
+              Text(
+                text = "Favoritos",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              AssistChip(
+              TextButton(
                 onClick = onOpenLibrary,
-                label = { Text("Biblioteca") },
-                leadingIcon = {
-                  Icon(Icons.Outlined.Bookmarks, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_library"),
-              )
-              AssistChip(
-                onClick = onOpenDownloads,
-                label = { Text("Descargas") },
-                leadingIcon = {
-                  Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_downloads"),
-              )
-              AssistChip(
-                onClick = onOpenPrivacy,
-                label = { Text("Privacidad") },
-                leadingIcon = {
-                  Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_privacy"),
-              )
-              AssistChip(
-                onClick = onOpenSettings,
-                label = { Text("Ajustes") },
-                leadingIcon = {
-                  Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_settings"),
-              )
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Text("Ver todos", style = MaterialTheme.typography.labelMedium)
+              }
+            }
+            val topBookmarks = bookmarks.take(8)
+            topBookmarks.chunked(4).forEach { rowItems ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+              ) {
+                rowItems.forEach { bm ->
+                  BookmarkFavoriteTile(
+                    bookmark = bm,
+                    onClick = { onOpenBookmark(bm) },
+                    modifier = Modifier.weight(1f),
+                  )
+                }
+                repeat(4 - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
+              }
             }
           }
         }
 
-        // Live module foundation snapshot
-        AnimatedVisibility(
-          visible = visible,
-          enter =
-            fadeIn(tween(400, delayMillis = 110)) +
-              slideInVertically(
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { it / 5 },
-              ),
+        // Subtle spacer keeping start screen calm and balanced above the fold
+        Spacer(modifier = Modifier.height(if (bookmarks.isEmpty()) 96.dp else 44.dp))
+
+        // Compact Account & Sync card (accessible on scroll or via top-right avatar)
+        Column(
+          modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-              text = "ESTADO DE LA BASE",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(start = 4.dp),
-            )
-
-            FoundationStatusCard(
-              icon = Icons.Outlined.Memory,
-              title = uiState.engineName,
-              subtitle = "Motor v${uiState.engineVersion} · carga diferida (API 26+)",
-              badge =
-                when (uiState.engineState) {
-                  BrowserEngineState.NotInitialized -> "En espera"
-                  BrowserEngineState.Initializing -> "Iniciando"
-                  BrowserEngineState.Ready -> "Activo"
-                  is BrowserEngineState.Failed -> "Error"
-                },
-              badgeDotColor =
-                when (uiState.engineState) {
-                  BrowserEngineState.Ready -> MaterialTheme.colorScheme.tertiary
-                  is BrowserEngineState.Failed -> MaterialTheme.colorScheme.error
-                  else -> MaterialTheme.colorScheme.primary
-                },
-              modifier = Modifier.testTag("status_card_geckoview"),
-            )
-
-            FoundationStatusCard(
-              icon = Icons.Outlined.Storage,
-              title = "Room local",
-              subtitle =
-                if (uiState.activeOwnerUid != null) {
-                  "${uiState.bookmarkCount} marcadores · ${uiState.historyCount} entradas (cuenta)"
-                } else {
-                  "${uiState.bookmarkCount} marcadores · ${uiState.historyCount} entradas (locales)"
-                },
-              badge = if (uiState.activeOwnerUid != null) "Cuenta" else "Local",
-              badgeDotColor = MaterialTheme.colorScheme.tertiary,
-              modifier = Modifier.testTag("status_card_room"),
-            )
-
-            FirebaseAccountCard(
-              uiState = uiState,
-              onSignInWithGoogle = { onSignInWithGoogle(context) },
-              onSignOut = onSignOut,
-              onRequestSync = onRequestSync,
-              onReopenClaimPrompt = onReopenClaimPrompt,
-              onDismissAuthError = onDismissAuthError,
-              onDismissAuthNotice = onDismissAuthNotice,
-              modifier = Modifier.testTag("status_card_firebase"),
-            )
-          }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Navigation action to secondary technical screen
-        FilledTonalButton(
-          onClick = onOpenArchitecture,
-          modifier =
-            Modifier.fillMaxWidth().height(52.dp).testTag("open_architecture_button"),
-          shape = MaterialTheme.shapes.medium,
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.Layers,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(modifier = Modifier.size(8.dp))
           Text(
-            text = "Revisar arquitectura y apariencia",
-            style = MaterialTheme.typography.labelLarge,
+            text = "CUENTA Y SINCRONIZACIÓN",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 6.dp),
           )
-          Spacer(modifier = Modifier.weight(1f))
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
+
+          AccountSyncCard(
+            uiState = uiState,
+            onSignInWithGoogle = { onSignInWithGoogle(context) },
+            onSignOut = onSignOut,
+            onRequestSync = onRequestSync,
+            onReopenClaimPrompt = onReopenClaimPrompt,
+            onDismissAuthError = onDismissAuthError,
+            onDismissAuthNotice = onDismissAuthNotice,
+            modifier = Modifier.testTag("status_card_firebase"),
           )
+
+          // Clean compact utility rows (Safari-style bottom links)
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              HomeFooterLinkRow(
+                icon = Icons.Outlined.Settings,
+                label = "Ajustes del navegador",
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("home_quick_settings"),
+              )
+              HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+              )
+              HomeFooterLinkRow(
+                icon = Icons.Outlined.Layers,
+                label = "Apariencia y base técnica",
+                subtitle = "Veyra v${uiState.appVersionName} · GeckoView ${uiState.engineVersion}",
+                onClick = onOpenArchitecture,
+                modifier = Modifier.testTag("open_architecture_button"),
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(16.dp))
         }
       }
     }
@@ -538,67 +578,146 @@ fun HomeScreen(
 }
 
 @Composable
-private fun FoundationStatusCard(
+private fun HomeShortcutTile(
   icon: ImageVector,
-  title: String,
-  subtitle: String,
-  badge: String,
-  badgeDotColor: Color,
+  label: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+  iconTint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+  Column(
+    modifier =
+      modifier
+        .clip(RoundedCornerShape(16.dp))
+        .clickable(onClick = onClick)
+        .padding(vertical = 8.dp, horizontal = 4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Surface(
+      modifier = Modifier.size(56.dp),
+      shape = RoundedCornerShape(18.dp),
+      color = containerColor,
+      border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = icon,
+          contentDescription = label,
+          tint = iconTint,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+    }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = TextAlign.Center,
+    )
+  }
+}
+
+@Composable
+private fun BookmarkFavoriteTile(
+  bookmark: BookmarkEntity,
+  onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  Surface(
-    modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.medium,
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(16.dp),
-      horizontalArrangement = Arrangement.spacedBy(14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.size(40.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
+  val domain = remember(bookmark.url) { UrlInputParser.extractDomain(bookmark.url) }
+  val label = bookmark.title.trim().ifBlank { domain.ifBlank { bookmark.url } }
+  val initial = (domain.firstOrNull() ?: label.firstOrNull() ?: 'V').uppercaseChar()
+  val tileTint = remember(domain) { bookmarkAccentColor(domain) }
 
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
+  Column(
+    modifier =
+      modifier
+        .clip(RoundedCornerShape(16.dp))
+        .clickable(onClick = onClick)
+        .padding(vertical = 8.dp, horizontal = 4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Surface(
+      modifier = Modifier.size(56.dp),
+      shape = RoundedCornerShape(18.dp),
+      color = tileTint.copy(alpha = 0.16f),
+      border = BorderStroke(0.5.dp, tileTint.copy(alpha = 0.32f)),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
         Text(
-          text = title,
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+          text = initial.toString(),
+          style = MaterialTheme.typography.headlineSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = tileTint,
         )
+      }
+    }
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      textAlign = TextAlign.Center,
+    )
+  }
+}
+
+@Composable
+private fun HomeFooterLinkRow(
+  icon: ImageVector,
+  label: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  subtitle: String? = null,
+) {
+  Row(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .heightIn(min = 52.dp)
+        .clickable(onClick = onClick)
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+      modifier = Modifier.size(20.dp),
+    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (!subtitle.isNullOrBlank()) {
         Text(
           text = subtitle,
-          style = MaterialTheme.typography.bodySmall,
+          style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
       }
-
-      VeyraStatusPill(label = badge, dotColor = badgeDotColor)
     }
+    Icon(
+      imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(20.dp),
+    )
   }
 }
 
 @Composable
-private fun FirebaseAccountCard(
+private fun AccountSyncCard(
   uiState: HomeUiState,
   onSignInWithGoogle: () -> Unit,
   onSignOut: () -> Unit,
@@ -616,46 +735,34 @@ private fun FirebaseAccountCard(
     }
   val title =
     when (authState) {
-      AuthSessionState.NotConfigured -> "Firebase Auth y Firestore"
+      AuthSessionState.NotConfigured -> "Sincronización en la nube"
       AuthSessionState.SignedOut -> "Cuenta de Veyra"
       is AuthSessionState.SignedIn ->
         authState.displayName?.takeIf { it.isNotBlank() } ?: "Cuenta de Google"
     }
   val subtitle =
     when (authState) {
-      AuthSessionState.NotConfigured -> "Contratos definidos sin credenciales ficticias"
+      AuthSessionState.NotConfigured -> "Disponible al configurar Firebase"
       AuthSessionState.SignedOut ->
-        if (uiState.isOnline) {
-          "Sin sesión · navegación y datos locales activos"
-        } else {
-          "Sin conexión · modo local activo en este dispositivo"
-        }
+        if (uiState.isOnline) "Guarda y sincroniza tus marcadores e historial"
+        else "Sin conexión · navegación local activa"
       is AuthSessionState.SignedIn ->
         authState.email?.takeIf { it.isNotBlank() } ?: "ID: ${authState.uid.take(10)}…"
     }
   val isOffline = !uiState.isOnline || uiState.syncStatus is SyncStatus.Offline
   val (badge, badgeDotColor) =
     when (authState) {
-      AuthSessionState.NotConfigured ->
-        "Pendiente" to MaterialTheme.colorScheme.outline
+      AuthSessionState.NotConfigured -> "Pendiente" to MaterialTheme.colorScheme.outline
       AuthSessionState.SignedOut ->
-        if (uiState.isOnline) {
-          "Local" to MaterialTheme.colorScheme.primary
-        } else {
-          "Sin conexión" to MaterialTheme.colorScheme.outline
-        }
+        if (uiState.isOnline) "Local" to MaterialTheme.colorScheme.primary
+        else "Sin conexión" to MaterialTheme.colorScheme.outline
       is AuthSessionState.SignedIn ->
         when (uiState.syncStatus) {
-          SyncStatus.Syncing ->
-            "Sincronizando" to MaterialTheme.colorScheme.primary
+          SyncStatus.Syncing -> "Sincronizando" to MaterialTheme.colorScheme.primary
           is SyncStatus.Error ->
-            if (isOffline) {
-              "Sin conexión" to MaterialTheme.colorScheme.outline
-            } else {
-              "Error" to MaterialTheme.colorScheme.error
-            }
-          SyncStatus.Offline ->
-            "Sin conexión" to MaterialTheme.colorScheme.outline
+            if (isOffline) "Sin conexión" to MaterialTheme.colorScheme.outline
+            else "Error" to MaterialTheme.colorScheme.error
+          SyncStatus.Offline -> "Sin conexión" to MaterialTheme.colorScheme.outline
           else ->
             when {
               isOffline -> "Sin conexión" to MaterialTheme.colorScheme.outline
@@ -663,15 +770,14 @@ private fun FirebaseAccountCard(
                 "Cambios pendientes" to MaterialTheme.colorScheme.secondary
               uiState.syncStatus is SyncStatus.Synced || uiState.lastSyncedAtMillis != null ->
                 "Sincronizado" to MaterialTheme.colorScheme.tertiary
-              else ->
-                "Sesión activa" to MaterialTheme.colorScheme.tertiary
+              else -> "Sesión activa" to MaterialTheme.colorScheme.tertiary
             }
         }
     }
 
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.medium,
+    shape = RoundedCornerShape(18.dp),
     color = MaterialTheme.colorScheme.surfaceContainerLow,
     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
   ) {
@@ -681,17 +787,14 @@ private fun FirebaseAccountCard(
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Surface(
-          shape = if (signedIn != null) CircleShape else MaterialTheme.shapes.small,
+          shape = CircleShape,
           color =
-            if (signedIn != null) {
-              MaterialTheme.colorScheme.primaryContainer
-            } else {
-              MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            if (signedIn != null) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
           modifier = Modifier.size(40.dp),
         ) {
           Box(contentAlignment = Alignment.Center) {
@@ -704,31 +807,20 @@ private fun FirebaseAccountCard(
             } else {
               Icon(
                 imageVector =
-                  if (authState == AuthSessionState.NotConfigured) {
-                    Icons.Outlined.CloudOff
-                  } else {
-                    Icons.Outlined.AccountCircle
-                  },
+                  if (authState == AuthSessionState.NotConfigured) Icons.Outlined.CloudOff
+                  else Icons.Outlined.AccountCircle,
                 contentDescription = null,
-                tint =
-                  if (authState == AuthSessionState.NotConfigured) {
-                    MaterialTheme.colorScheme.outline
-                  } else {
-                    MaterialTheme.colorScheme.primary
-                  },
-                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
               )
             }
           }
         }
 
-        Column(
-          modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -752,7 +844,7 @@ private fun FirebaseAccountCard(
       if (uiState.authErrorMessage != null) {
         Surface(
           modifier = Modifier.fillMaxWidth().testTag("auth_error_banner"),
-          shape = MaterialTheme.shapes.small,
+          shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
         ) {
           Row(
@@ -761,7 +853,7 @@ private fun FirebaseAccountCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Icon(
-              imageVector = Icons.Outlined.ErrorOutline,
+              Icons.Outlined.ErrorOutline,
               contentDescription = null,
               tint = MaterialTheme.colorScheme.onErrorContainer,
               modifier = Modifier.size(18.dp),
@@ -777,8 +869,8 @@ private fun FirebaseAccountCard(
               modifier = Modifier.testTag("auth_error_dismiss_button"),
             ) {
               Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Cerrar mensaje de error",
+                Icons.Rounded.Close,
+                contentDescription = "Cerrar error",
                 tint = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.size(18.dp),
               )
@@ -788,7 +880,7 @@ private fun FirebaseAccountCard(
       } else if (uiState.authStatusNotice != null) {
         Surface(
           modifier = Modifier.fillMaxWidth().testTag("auth_notice_banner"),
-          shape = MaterialTheme.shapes.small,
+          shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
         ) {
           Row(
@@ -797,7 +889,7 @@ private fun FirebaseAccountCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Icon(
-              imageVector = Icons.Outlined.CheckCircle,
+              Icons.Outlined.CheckCircle,
               contentDescription = null,
               tint = MaterialTheme.colorScheme.primary,
               modifier = Modifier.size(18.dp),
@@ -813,7 +905,7 @@ private fun FirebaseAccountCard(
               modifier = Modifier.testTag("auth_notice_dismiss_button"),
             ) {
               Icon(
-                imageVector = Icons.Rounded.Close,
+                Icons.Rounded.Close,
                 contentDescription = "Cerrar aviso",
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(18.dp),
@@ -827,13 +919,12 @@ private fun FirebaseAccountCard(
         val totalUnowned = uiState.unownedBookmarkCount + uiState.unownedHistoryCount
         Surface(
           modifier = Modifier.fillMaxWidth(),
-          shape = MaterialTheme.shapes.small,
+          shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
           Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Text(
               text = "$totalUnowned datos locales sin vincular",
@@ -845,13 +936,11 @@ private fun FirebaseAccountCard(
               onClick = onReopenClaimPrompt,
               modifier = Modifier.heightIn(min = 48.dp).testTag("claim_unowned_reopen_button"),
             ) {
-              Text(text = "Incorporar", style = MaterialTheme.typography.labelLarge)
+              Text("Incorporar", style = MaterialTheme.typography.labelLarge)
             }
           }
         }
       }
-
-      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
       when (authState) {
         AuthSessionState.SignedOut -> {
@@ -862,7 +951,7 @@ private fun FirebaseAccountCard(
               Modifier.fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .testTag("google_sign_in_button"),
-            shape = MaterialTheme.shapes.small,
+            shape = CircleShape,
           ) {
             if (uiState.isAuthBusy) {
               CircularProgressIndicator(
@@ -871,21 +960,11 @@ private fun FirebaseAccountCard(
                 color = MaterialTheme.colorScheme.onPrimary,
               )
               Spacer(modifier = Modifier.size(10.dp))
-              Text(
-                text = "Conectando con Google...",
-                style = MaterialTheme.typography.labelLarge,
-              )
+              Text("Conectando con Google…")
             } else {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Login,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
+              Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.size(8.dp))
-              Text(
-                text = "Iniciar sesión con Google",
-                style = MaterialTheme.typography.labelLarge,
-              )
+              Text("Iniciar sesión con Google")
             }
           }
         }
@@ -902,70 +981,36 @@ private fun FirebaseAccountCard(
             modifier = Modifier.testTag("sync_status_panel"),
           )
 
-          FilledTonalButton(
-            onClick = onRequestSync,
-            enabled = !uiState.isAuthBusy && !uiState.isClaimBusy && !isSyncing,
-            modifier =
-              Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .testTag("sync_now_button"),
-            shape = MaterialTheme.shapes.small,
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            if (isSyncing) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-              )
-              Spacer(modifier = Modifier.size(10.dp))
-              Text(
-                text = "Sincronizando...",
-                style = MaterialTheme.typography.labelLarge,
-              )
-            } else {
-              Icon(
-                imageVector = Icons.Rounded.Sync,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
-              Spacer(modifier = Modifier.size(8.dp))
-              Text(
-                text = if (isSyncError || isOffline) "Reintentar" else "Sincronizar ahora",
-                style = MaterialTheme.typography.labelLarge,
-              )
+            FilledTonalButton(
+              onClick = onRequestSync,
+              enabled = !uiState.isAuthBusy && !uiState.isClaimBusy && !isSyncing,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sync_now_button"),
+              shape = CircleShape,
+            ) {
+              if (isSyncing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.size(6.dp))
+                Text("Sincronizando…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+              } else {
+                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.size(6.dp))
+                Text(if (isSyncError || isOffline) "Reintentar" else "Sincronizar")
+              }
             }
-          }
 
-          OutlinedButton(
-            onClick = onSignOut,
-            enabled = !uiState.isAuthBusy && !uiState.isClaimBusy && !isSyncing,
-            modifier =
-              Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .testTag("google_sign_out_button"),
-            shape = MaterialTheme.shapes.small,
-          ) {
-            if (uiState.isAuthBusy) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary,
-              )
-              Spacer(modifier = Modifier.size(10.dp))
-              Text(
-                text = "Cerrando sesión...",
-                style = MaterialTheme.typography.labelLarge,
-              )
-            } else {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
-              Spacer(modifier = Modifier.size(8.dp))
-              Text(
-                text = "Cerrar sesión",
-                style = MaterialTheme.typography.labelLarge,
-              )
+            OutlinedButton(
+              onClick = onSignOut,
+              enabled = !uiState.isAuthBusy && !uiState.isClaimBusy && !isSyncing,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("google_sign_out_button"),
+              shape = CircleShape,
+            ) {
+              Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.size(6.dp))
+              Text("Salir")
             }
           }
         }
@@ -990,23 +1035,10 @@ private fun ClaimUnownedDataDialog(
   onDecline: () -> Unit,
 ) {
   AlertDialog(
-    onDismissRequest = {
-      if (!isBusy) onDecline()
-    },
+    onDismissRequest = { if (!isBusy) onDecline() },
     modifier = Modifier.testTag("claim_unowned_dialog"),
-    icon = {
-      Icon(
-        imageVector = Icons.Outlined.CloudUpload,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-      )
-    },
-    title = {
-      Text(
-        text = "¿Incorporar datos locales a tu cuenta?",
-        style = MaterialTheme.typography.headlineSmall,
-      )
-    },
+    icon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+    title = { Text("¿Incorporar datos locales a tu cuenta?", style = MaterialTheme.typography.headlineSmall) },
     text = {
       Text(
         text =
@@ -1023,15 +1055,11 @@ private fun ClaimUnownedDataDialog(
         modifier = Modifier.heightIn(min = 48.dp).testTag("claim_unowned_confirm_button"),
       ) {
         if (isBusy) {
-          CircularProgressIndicator(
-            modifier = Modifier.size(16.dp),
-            strokeWidth = 2.dp,
-            color = MaterialTheme.colorScheme.onPrimary,
-          )
+          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
           Spacer(modifier = Modifier.size(8.dp))
-          Text(text = "Incorporando...")
+          Text("Incorporando…")
         } else {
-          Text(text = "Incorporar a mi cuenta")
+          Text("Incorporar a mi cuenta")
         }
       }
     },
@@ -1041,7 +1069,7 @@ private fun ClaimUnownedDataDialog(
         enabled = !isBusy,
         modifier = Modifier.heightIn(min = 48.dp).testTag("claim_unowned_decline_button"),
       ) {
-        Text(text = "Mantener solo locales")
+        Text("Mantener solo locales")
       }
     },
   )
@@ -1060,53 +1088,25 @@ private fun SyncStatusPanel(
   val (containerColor, contentColor, icon) =
     when {
       status is SyncStatus.Syncing ->
-        Triple(
-          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
-          MaterialTheme.colorScheme.onPrimaryContainer,
-          null,
-        )
+        Triple(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f), MaterialTheme.colorScheme.onPrimaryContainer, null)
       isOffline ->
-        Triple(
-          MaterialTheme.colorScheme.surfaceContainerHigh,
-          MaterialTheme.colorScheme.onSurfaceVariant,
-          Icons.Outlined.CloudOff,
-        )
+        Triple(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant, Icons.Outlined.CloudOff)
       status is SyncStatus.Error ->
-        Triple(
-          MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-          MaterialTheme.colorScheme.onErrorContainer,
-          Icons.Outlined.ErrorOutline,
-        )
+        Triple(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f), MaterialTheme.colorScheme.onErrorContainer, Icons.Outlined.ErrorOutline)
       pendingCount > 0 ->
-        Triple(
-          MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-          MaterialTheme.colorScheme.onSecondaryContainer,
-          Icons.Outlined.CloudUpload,
-        )
-      status is SyncStatus.Synced || lastSyncFormatted != null ->
-        Triple(
-          MaterialTheme.colorScheme.surfaceContainerHigh,
-          MaterialTheme.colorScheme.onSurfaceVariant,
-          Icons.Outlined.CloudDone,
-        )
+        Triple(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f), MaterialTheme.colorScheme.onSecondaryContainer, Icons.Outlined.CloudUpload)
       else ->
-        Triple(
-          MaterialTheme.colorScheme.surfaceContainerHigh,
-          MaterialTheme.colorScheme.onSurfaceVariant,
-          Icons.Outlined.CloudDone,
-        )
+        Triple(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant, Icons.Outlined.CloudDone)
     }
 
   val primaryText =
     when {
       status is SyncStatus.Syncing -> "Sincronizando marcadores e historial..."
-      isOffline && pendingCount > 0 ->
-        "Sin conexión · $pendingCount cambios locales pendientes"
+      isOffline && pendingCount > 0 -> "Sin conexión · $pendingCount cambios locales pendientes"
       isOffline -> "Sin conexión · datos guardados en este dispositivo"
       status is SyncStatus.Error -> status.message
       pendingCount > 0 -> "$pendingCount cambios pendientes por sincronizar"
-      status is SyncStatus.Synced ->
-        "Sincronizado (${status.uploadedCount} subidos · ${status.downloadedCount} recibidos)"
+      status is SyncStatus.Synced -> "Sincronizado (${status.uploadedCount} subidos · ${status.downloadedCount} recibidos)"
       lastSyncFormatted != null -> "Sincronizado al día"
       else -> "Listo para sincronizar con tu cuenta"
     }
@@ -1118,11 +1118,7 @@ private fun SyncStatusPanel(
       else -> "sync_detail_text"
     }
 
-  Surface(
-    modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.small,
-    color = containerColor,
-  ) {
+  Surface(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = containerColor) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
       horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1132,32 +1128,14 @@ private fun SyncStatusPanel(
         Icon(
           imageVector = icon,
           contentDescription = null,
-          tint =
-            if (status is SyncStatus.Error && !isOffline) {
-              MaterialTheme.colorScheme.onErrorContainer
-            } else {
-              MaterialTheme.colorScheme.primary
-            },
+          tint = if (status is SyncStatus.Error && !isOffline) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.primary,
           modifier = Modifier.size(18.dp),
         )
       } else {
-        CircularProgressIndicator(
-          modifier = Modifier.size(18.dp),
-          strokeWidth = 2.dp,
-          color = MaterialTheme.colorScheme.primary,
-        )
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
       }
-
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
-        Text(
-          text = primaryText,
-          style = MaterialTheme.typography.bodySmall,
-          color = contentColor,
-          modifier = Modifier.testTag(primaryTag),
-        )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(text = primaryText, style = MaterialTheme.typography.bodySmall, color = contentColor, modifier = Modifier.testTag(primaryTag))
         if (lastSyncFormatted != null && status !is SyncStatus.Syncing) {
           Text(
             text = "Última sincronización: $lastSyncFormatted",
@@ -1171,7 +1149,19 @@ private fun SyncStatusPanel(
   }
 }
 
-private fun formatSyncTimestamp(timestampMillis: Long): String {
-  val formatter = SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
-  return formatter.format(Date(timestampMillis))
+private fun bookmarkAccentColor(domain: String): Color {
+  val palette =
+    listOf(
+      Color(0xFF9C7CFF),
+      Color(0xFF6B85FF),
+      Color(0xFF33B8AC),
+      Color(0xFFEB6B96),
+      Color(0xFFF0A948),
+      Color(0xFF5FA8E8),
+    )
+  if (domain.isBlank()) return palette.first()
+  return palette[abs(domain.hashCode()) % palette.size]
 }
+
+private fun formatSyncTimestamp(timestampMillis: Long): String =
+  SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()).format(Date(timestampMillis))

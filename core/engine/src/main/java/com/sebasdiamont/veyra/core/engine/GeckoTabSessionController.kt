@@ -513,7 +513,7 @@ class GeckoTabSessionController(
   override fun goBack() {
     if (closed) return
     val activeSession = session ?: return
-    if (activeSession.isOpen && _state.value.canGoBack) {
+    if (activeSession.isOpen) {
       activeSession.goBack()
     }
   }
@@ -521,7 +521,7 @@ class GeckoTabSessionController(
   override fun goForward() {
     if (closed) return
     val activeSession = session ?: return
-    if (activeSession.isOpen && _state.value.canGoForward) {
+    if (activeSession.isOpen) {
       activeSession.goForward()
     }
   }

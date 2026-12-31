@@ -48,9 +48,9 @@ class BrowserExpansionEngineTest {
     val custom = SearchEngineConfig.fromKey("CUSTOM", "https://search.example/find?term={query}")
     assertEquals("https://search.example/find?term=veyra%20app", custom.buildSearchUrl("veyra app"))
 
-    // Invalid custom template falls back safely to default DuckDuckGo
+    // Invalid custom template falls back safely to default Google
     val fallback = SearchEngineConfig.fromKey("CUSTOM", "javascript:alert('{query}')")
-    assertEquals(SearchEngineConfig.DUCK_DUCK_GO, fallback)
+    assertEquals(SearchEngineConfig.GOOGLE, fallback)
 
     val parser = UrlInputParser(custom)
     val parsed = parser.parse("navegador android")

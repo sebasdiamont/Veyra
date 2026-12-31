@@ -49,14 +49,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -125,6 +130,7 @@ class BrowserViewModel(
   private val lastRecordedVisitByTab = mutableMapOf<BrowserTabId, RecordedVisitMemo>()
   private val wasTabLoading = mutableMapOf<BrowserTabId, Boolean>()
   private var sessionRestoreAttempted = false
+  private var persistJob: Job? = null
 
   private val ownerUidFlow =
     authSessionProvider.sessionState
@@ -192,15 +198,21 @@ class BrowserViewModel(
       BrowserFeedbackState(inputErrorMessage = error, noticeMessage = notice)
     }
 
+  @OptIn(FlowPreview::class)
+  private val debouncedOmniboxQueryFlow =
+    omniboxQueryFlow
+      .debounce { query -> if (query.isBlank()) 0L else 90L }
+      .distinctUntilChanged()
+
   private val suggestionsFlow =
     combine(
-      omniboxQueryFlow,
+      debouncedOmniboxQueryFlow,
       ownerBookmarksFlow,
       ownerHistoryFlow,
       preferencesFlow,
     ) { query, bookmarks, history, prefs ->
       buildSuggestions(query = query, bookmarks = bookmarks, history = history, prefs = prefs)
-    }
+    }.flowOn(Dispatchers.Default)
 
   val uiState: StateFlow<BrowserUiState> =
     combine(
@@ -863,14 +875,21 @@ class BrowserViewModel(
   // --- Session Persistence ---
 
   fun persistSessionNow() {
-    persistSessionSnapshotAsync()
+    persistJob?.cancel()
+    persistSessionSnapshotInternal(immediate = true)
   }
 
   private fun persistSessionSnapshotAsync() {
-    val repo = tabPersistenceRepository ?: return
+    persistJob?.cancel()
+    persistJob = persistSessionSnapshotInternal(immediate = false)
+  }
+
+  private fun persistSessionSnapshotInternal(immediate: Boolean): Job? {
+    val repo = tabPersistenceRepository ?: return null
     val groups = sessionManager.exportGroups()
     val tabs = sessionManager.exportPersistableTabs()
-    viewModelScope.launch(ioDispatcher) {
+    return viewModelScope.launch(ioDispatcher) {
+      if (!immediate) delay(600L)
       runCatching {
         repo.saveSession(
           groups =

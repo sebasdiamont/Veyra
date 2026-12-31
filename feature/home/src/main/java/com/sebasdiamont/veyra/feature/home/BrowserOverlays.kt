@@ -374,27 +374,29 @@ fun PageContextMenuSheet(
       }
       Spacer(modifier = Modifier.height(4.dp))
 
-      if (target.linkUri != null) {
+      val linkUri = target.linkUri
+      if (linkUri != null) {
         SheetActionRow(Icons.Rounded.Tab, "Abrir en nueva pestaña") {
-          onOpenInNewTab(target.linkUri!!)
+          onOpenInNewTab(linkUri)
           onDismiss()
         }
         SheetActionRow(Icons.Rounded.Tab, "Abrir en pestaña en segundo plano") {
-          onOpenInBackgroundTab(target.linkUri!!)
+          onOpenInBackgroundTab(linkUri)
           onDismiss()
         }
         SheetActionRow(Icons.Outlined.Download, "Guardar enlace en lista de lectura") {
-          onSaveToReadingList(target.linkText?.ifBlank { target.linkUri!! } ?: target.linkUri!!, target.linkUri!!)
+          onSaveToReadingList(target.linkText?.ifBlank { linkUri } ?: linkUri, linkUri)
           onDismiss()
         }
       }
-      if (target.srcUri != null && target.isImage) {
+      val srcUri = target.srcUri
+      if (srcUri != null && target.isImage) {
         SheetActionRow(Icons.Rounded.Search, "Buscar esta imagen en la web") {
-          onSearchTerm(target.altText?.takeIf { it.isNotBlank() } ?: target.srcUri!!)
+          onSearchTerm(target.altText?.takeIf { it.isNotBlank() } ?: srcUri)
           onDismiss()
         }
         SheetActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "Abrir imagen en nueva pestaña") {
-          onOpenInNewTab(target.srcUri!!)
+          onOpenInNewTab(srcUri)
           onDismiss()
         }
       }
@@ -505,14 +507,14 @@ fun TranslationSheet(
         }
       }
 
-      if (translationState.errorMessage != null) {
+      translationState.errorMessage?.let { errorMsg ->
         Surface(
           shape = RoundedCornerShape(12.dp),
           color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
-            text = translationState.errorMessage!!,
+            text = errorMsg,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(12.dp),
@@ -657,13 +659,14 @@ fun ReaderModeOverlay(
           }
         }
         readerState.errorMessage != null -> {
+          val readerError = readerState.errorMessage
           Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
               Text("Modo lector no disponible", style = MaterialTheme.typography.titleMedium, color = fg)
-              Text(readerState.errorMessage!!, style = MaterialTheme.typography.bodyMedium, color = muted)
+              Text(readerError, style = MaterialTheme.typography.bodyMedium, color = muted)
               Button(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Volver a la página")
               }

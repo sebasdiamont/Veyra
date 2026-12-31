@@ -1,12 +1,19 @@
 package com.sebasdiamont.veyra.feature.home
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,12 +76,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -94,9 +106,15 @@ import com.sebasdiamont.veyra.core.engine.BrowserLoadError
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
+import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
@@ -104,6 +122,7 @@ import org.mozilla.geckoview.GeckoView
 fun BrowserScreen(
   uiState: BrowserUiState,
   resolveGeckoSession: (BrowserTabId?) -> GeckoSession?,
+  animationsEnabled: Boolean = true,
   thumbnailProvider: (BrowserTabId) -> Bitmap? = { null },
   onStoreThumbnail: (BrowserTabId, Bitmap) -> Unit = { _, _ -> },
   onEnsureActiveTab: () -> Unit,
@@ -157,9 +176,26 @@ fun BrowserScreen(
   modifier: Modifier = Modifier,
 ) {
   val focusManager = LocalFocusManager.current
+  val coroutineScope = rememberCoroutineScope()
   val activeTab = uiState.activeTab
   val activeUrl = activeTab?.url.orEmpty()
   val isPrivate = activeTab?.isPrivate == true
+  val searchEngineName =
+    remember(uiState.preferences.searchEngineKey, uiState.preferences.customSearchTemplate) {
+      SearchEngineConfig.fromKey(
+          uiState.preferences.searchEngineKey,
+          uiState.preferences.customSearchTemplate,
+        )
+        .name
+    }
+  val displayDomain =
+    remember(activeUrl) {
+      if (activeUrl.isBlank() || activeUrl == UrlInputParser.ABOUT_BLANK) {
+        ""
+      } else {
+        UrlInputParser.extractDomain(activeUrl).ifBlank { activeUrl }
+      }
+    }
 
   var isOmniboxFocused by remember { mutableStateOf(false) }
   var showTabsSheet by remember { mutableStateOf(false) }
@@ -171,46 +207,65 @@ fun BrowserScreen(
   var addressField by remember { mutableStateOf(TextFieldValue(activeUrl)) }
   var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
 
-  LaunchedEffect(Unit) { onEnsureActiveTab() }
-
-  // Keep omnibox synced with active tab URL when not editing.
-  LaunchedEffect(activeTab?.id, activeUrl, isOmniboxFocused) {
-    if (!isOmniboxFocused) {
-      val display = if (activeUrl == UrlInputParser.ABOUT_BLANK) "" else activeUrl
-      addressField = TextFieldValue(text = display, selection = TextRange(display.length))
+  val captureCurrentThumbnail: () -> Unit = {
+    val tab = activeTab
+    if (
+      tab != null && tab.error == null &&
+        tab.url.isNotBlank() && tab.url != UrlInputParser.ABOUT_BLANK
+    ) {
+      captureScaledThumbnail(geckoViewRef, tab.id, coroutineScope, onStoreThumbnail)
     }
   }
 
-  // Capture a real thumbnail when loading settles on a non-blank page.
-  LaunchedEffect(activeTab?.id, activeTab?.isLoading, activeTab?.progress) {
+  // Handle system Back in exact user-expected order before exiting BrowserRoute.
+  BackHandler(
+    enabled =
+      showTabsSheet ||
+        showBookmarksSheet ||
+        showTranslationSheet ||
+        showSecurityDialog ||
+        uiState.readerState.isOpen ||
+        showFindBar ||
+        isOmniboxFocused ||
+        uiState.canGoBackActiveTab,
+  ) {
+    when {
+      showTabsSheet -> showTabsSheet = false
+      showBookmarksSheet -> showBookmarksSheet = false
+      showTranslationSheet -> showTranslationSheet = false
+      showSecurityDialog -> showSecurityDialog = false
+      uiState.readerState.isOpen -> onCloseReaderMode()
+      showFindBar -> {
+        showFindBar = false
+        onClearFindInPage()
+      }
+      isOmniboxFocused -> {
+        isOmniboxFocused = false
+        onOmniboxQueryChange("")
+        focusManager.clearFocus()
+      }
+      uiState.canGoBackActiveTab -> onGoBack()
+    }
+  }
+
+  LaunchedEffect(Unit) { onEnsureActiveTab() }
+
+  // Keep omnibox edit text synced with active tab URL when not editing.
+  LaunchedEffect(activeTab?.id, activeUrl, isOmniboxFocused) {
+    if (!isOmniboxFocused) {
+      val display = if (activeUrl == UrlInputParser.ABOUT_BLANK) "" else activeUrl
+      addressField = TextFieldValue(text = display, selection = TextRange(0, display.length))
+    }
+  }
+
+  // Capture a real thumbnail after GeckoView finishes compositing the settled frame.
+  LaunchedEffect(activeTab?.id, activeTab?.isLoading, activeTab?.progress, activeTab?.url) {
     val tab = activeTab ?: return@LaunchedEffect
     if (!tab.isLoading && tab.progress >= 100 && tab.error == null &&
       tab.url.isNotBlank() && tab.url != UrlInputParser.ABOUT_BLANK
     ) {
-      val view = geckoViewRef ?: return@LaunchedEffect
-      runCatching {
-        view.capturePixels().accept(
-          { bitmap ->
-            if (bitmap != null && !bitmap.isRecycled) {
-              val maxW = 360
-              val scaled =
-                if (bitmap.width > maxW) {
-                  val ratio = maxW.toFloat() / bitmap.width.toFloat()
-                  Bitmap.createScaledBitmap(
-                    bitmap,
-                    maxW,
-                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                  )
-                } else {
-                  bitmap
-                }
-              onStoreThumbnail(tab.id, scaled)
-            }
-          },
-          {},
-        )
-      }
+      delay(300L)
+      captureScaledThumbnail(geckoViewRef, tab.id, coroutineScope, onStoreThumbnail)
     }
   }
 
@@ -243,6 +298,8 @@ fun BrowserScreen(
 
             BrowserOmnibox(
               value = addressField,
+              displayDomain = displayDomain,
+              searchEngineName = searchEngineName,
               onValueChange = {
                 addressField = it
                 onOmniboxQueryChange(it.text)
@@ -255,18 +312,21 @@ fun BrowserScreen(
               canBookmark = uiState.canBookmarkCurrentPage && !isPrivate,
               isBookmarked = uiState.isCurrentPageBookmarked,
               onSecurityClick = { showSecurityDialog = true },
-              onFocusChanged = { focused ->
-                isOmniboxFocused = focused
-                if (focused) {
-                  addressField =
-                    addressField.copy(selection = TextRange(0, addressField.text.length))
-                  onOmniboxQueryChange(addressField.text)
-                } else {
-                  onOmniboxQueryChange("")
-                }
+              onStartEditing = {
+                val editValue = if (activeUrl == UrlInputParser.ABOUT_BLANK) "" else activeUrl
+                addressField =
+                  TextFieldValue(text = editValue, selection = TextRange(0, editValue.length))
+                isOmniboxFocused = true
+                onOmniboxQueryChange(editValue)
+              },
+              onEndEditing = {
+                isOmniboxFocused = false
+                onOmniboxQueryChange("")
               },
               onSubmit = {
                 if (onSubmitInput(addressField.text)) {
+                  isOmniboxFocused = false
+                  onOmniboxQueryChange("")
                   focusManager.clearFocus()
                 }
               },
@@ -458,6 +518,8 @@ fun BrowserScreen(
                           selection = TextRange(sug.targetInput.length),
                         )
                       if (onSubmitInput(sug.targetInput)) {
+                        isOmniboxFocused = false
+                        onOmniboxQueryChange("")
                         focusManager.clearFocus()
                       }
                     }
@@ -565,37 +627,68 @@ fun BrowserScreen(
       val showEmptyState =
         activeTab == null || activeTab.url.isBlank() || activeTab.url == UrlInputParser.ABOUT_BLANK
       val loadError = activeTab?.error
+      val surfaceBgArgb =
+        (if (isPrivate) Color(0xFF14101E) else MaterialTheme.colorScheme.background).toArgb()
 
-      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        if (!showEmptyState && loadError == null && activeSession != null) {
+      Box(
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxWidth()
+            .background(if (isPrivate) Color(0xFF14101E) else MaterialTheme.colorScheme.background),
+      ) {
+        if (activeSession != null) {
           GeckoViewSurface(
             session = activeSession,
+            surfaceBackgroundColor = surfaceBgArgb,
             onViewChanged = { geckoViewRef = it },
-            modifier = Modifier.fillMaxSize().testTag("browser_geckoview"),
+            modifier =
+              Modifier.fillMaxSize()
+                .graphicsLayer { alpha = if (showEmptyState || loadError != null) 0f else 1f }
+                .testTag("browser_geckoview"),
           )
         }
 
         if (showEmptyState && loadError == null) {
-          BrowserStartPlaceholder(
-            isPrivate = isPrivate,
-            bookmarks = if (isPrivate) emptyList() else uiState.bookmarks.take(4),
-            onOpenBookmark = onOpenBookmark,
-          )
+          Box(
+            modifier =
+              Modifier.fillMaxSize()
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = {},
+                ),
+          ) {
+            BrowserStartPlaceholder(
+              isPrivate = isPrivate,
+              bookmarks = if (isPrivate) emptyList() else uiState.bookmarks.take(4),
+              onOpenBookmark = onOpenBookmark,
+            )
+          }
         }
 
         if (loadError != null) {
-          BrowserErrorView(
-            error = loadError,
-            onRetry = onRetryCurrentTab,
-            onNavigateHome = onNavigateHome,
-          )
+          Box(
+            modifier =
+              Modifier.fillMaxSize()
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = {},
+                ),
+          ) {
+            BrowserErrorView(
+              error = loadError,
+              onRetry = onRetryCurrentTab,
+              onNavigateHome = onNavigateHome,
+            )
+          }
         }
       }
 
       // Bottom navigation toolbar
       BrowserBottomToolbar(
         isPrivate = isPrivate,
-        canGoBack = activeTab?.canGoBack == true,
+        canGoBack = uiState.canGoBackActiveTab,
         canGoForward = activeTab?.canGoForward == true,
         isLoading = activeTab?.isLoading == true,
         tabCount = uiState.tabCount,
@@ -603,7 +696,10 @@ fun BrowserScreen(
         onGoForward = onGoForward,
         onReloadOrStop = onReloadOrStop,
         onOpenBookmarks = { showBookmarksSheet = true },
-        onOpenTabs = { showTabsSheet = true },
+        onOpenTabs = {
+          captureCurrentThumbnail()
+          showTabsSheet = true
+        },
       )
     }
 
@@ -620,41 +716,57 @@ fun BrowserScreen(
         onClose = onCloseReaderMode,
       )
     }
+
+    // Full-screen Chrome-style tab switcher overlay
+    AnimatedVisibility(
+      visible = showTabsSheet,
+      enter =
+        if (animationsEnabled) fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.94f)
+        else EnterTransition.None,
+      exit =
+        if (animationsEnabled) fadeOut(tween(140)) + scaleOut(tween(160), targetScale = 0.96f)
+        else ExitTransition.None,
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      BrowserTabsOverviewSheet(
+        tabs = uiState.tabs,
+        activeTabId = uiState.activeTabId,
+        groups = uiState.groups,
+        canRestoreClosedTab = uiState.recentlyClosedTabs.isNotEmpty(),
+        thumbnailsVersion = uiState.thumbnailsVersion,
+        thumbnailProvider = thumbnailProvider,
+        onSelectTab = { tabId ->
+          if (tabId != activeTab?.id) {
+            captureCurrentThumbnail()
+          }
+          onSelectTab(tabId)
+          showTabsSheet = false
+        },
+        onCloseTab = onCloseTab,
+        onCloseOtherTabs = onCloseOtherTabs,
+        onCloseAllTabs = {
+          onCloseAllTabs()
+          showTabsSheet = false
+        },
+        onCloseAllPrivateTabs = onCloseAllPrivateTabs,
+        onRestoreClosedTab = {
+          onRestoreClosedTab()
+          showTabsSheet = false
+        },
+        onNewTab = { priv, gid ->
+          captureCurrentThumbnail()
+          onNewTab(priv, gid)
+          showTabsSheet = false
+        },
+        onCreateGroup = onCreateGroup,
+        onDeleteGroup = onDeleteGroup,
+        onMoveTabToGroup = onMoveTabToGroup,
+        onDismiss = { showTabsSheet = false },
+      )
+    }
   }
 
   // Sheets & Dialogs
-  if (showTabsSheet) {
-    BrowserTabsOverviewSheet(
-      tabs = uiState.tabs,
-      activeTabId = uiState.activeTabId,
-      groups = uiState.groups,
-      canRestoreClosedTab = uiState.recentlyClosedTabs.isNotEmpty(),
-      thumbnailProvider = thumbnailProvider,
-      onSelectTab = { tabId ->
-        onSelectTab(tabId)
-        showTabsSheet = false
-      },
-      onCloseTab = onCloseTab,
-      onCloseOtherTabs = onCloseOtherTabs,
-      onCloseAllTabs = {
-        onCloseAllTabs()
-        showTabsSheet = false
-      },
-      onCloseAllPrivateTabs = onCloseAllPrivateTabs,
-      onRestoreClosedTab = {
-        onRestoreClosedTab()
-        showTabsSheet = false
-      },
-      onNewTab = { priv, gid ->
-        onNewTab(priv, gid)
-        showTabsSheet = false
-      },
-      onCreateGroup = onCreateGroup,
-      onDeleteGroup = onDeleteGroup,
-      onMoveTabToGroup = onMoveTabToGroup,
-      onDismiss = { showTabsSheet = false },
-    )
-  }
 
   if (showBookmarksSheet) {
     BookmarksModalSheet(
@@ -740,12 +852,51 @@ fun BrowserScreen(
 }
 
 /**
+ * Captures a real screenshot from [GeckoView] and scales it down off the main thread so tab
+ * switcher cards stay crisp without blocking rendering or spiking memory.
+ */
+private fun captureScaledThumbnail(
+  view: GeckoView?,
+  tabId: BrowserTabId,
+  scope: CoroutineScope,
+  onStoreThumbnail: (BrowserTabId, Bitmap) -> Unit,
+) {
+  if (view == null) return
+  runCatching {
+    view.capturePixels().accept(
+      { bitmap ->
+        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+          scope.launch(Dispatchers.Default) {
+            val maxW = 420
+            val scaled =
+              if (bitmap.width > maxW) {
+                val ratio = maxW.toFloat() / bitmap.width.toFloat()
+                val targetH = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bitmap, maxW, targetH, true).also {
+                  if (it !== bitmap) bitmap.recycle()
+                }
+              } else {
+                bitmap
+              }
+            withContext(Dispatchers.Main.immediate) {
+              if (!scaled.isRecycled) onStoreThumbnail(tabId, scaled)
+            }
+          }
+        }
+      },
+      {},
+    )
+  }
+}
+
+/**
  * Hosts Mozilla's real [GeckoView] inside Jetpack Compose via [AndroidView].
  * Calls [GeckoView.releaseSession] on dispose without closing the underlying [GeckoSession].
  */
 @Composable
 private fun GeckoViewSurface(
   session: GeckoSession,
+  surfaceBackgroundColor: Int,
   onViewChanged: (GeckoView?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -762,6 +913,8 @@ private fun GeckoViewSurface(
   AndroidView(
     factory = { context ->
       GeckoView(context).also { view ->
+        view.setBackgroundColor(surfaceBackgroundColor)
+        view.coverUntilFirstPaint(surfaceBackgroundColor)
         viewRef = view
         onViewChanged(view)
         view.setSession(session)
@@ -770,7 +923,9 @@ private fun GeckoViewSurface(
     update = { view ->
       viewRef = view
       onViewChanged(view)
+      view.setBackgroundColor(surfaceBackgroundColor)
       if (view.session !== session) {
+        view.coverUntilFirstPaint(surfaceBackgroundColor)
         if (view.session != null) view.releaseSession()
         view.setSession(session)
       }
@@ -782,6 +937,8 @@ private fun GeckoViewSurface(
 @Composable
 private fun BrowserOmnibox(
   value: TextFieldValue,
+  displayDomain: String,
+  searchEngineName: String,
   onValueChange: (TextFieldValue) -> Unit,
   securityStatus: BrowserSecurityStatus,
   isPrivate: Boolean,
@@ -791,7 +948,8 @@ private fun BrowserOmnibox(
   canBookmark: Boolean,
   isBookmarked: Boolean,
   onSecurityClick: () -> Unit,
-  onFocusChanged: (Boolean) -> Unit,
+  onStartEditing: () -> Unit,
+  onEndEditing: () -> Unit,
   onSubmit: () -> Unit,
   onClear: () -> Unit,
   onToggleBookmark: () -> Unit,
@@ -801,6 +959,15 @@ private fun BrowserOmnibox(
     if (isPrivate) Color(0xFF2B213E) else MaterialTheme.colorScheme.surfaceContainerHigh
   val contentTint = if (isPrivate) Color.White else MaterialTheme.colorScheme.onSurface
   val mutedTint = if (isPrivate) Color(0xFFC5B4E8) else MaterialTheme.colorScheme.onSurfaceVariant
+  val focusRequester = remember { FocusRequester() }
+  var fieldGainedFocus by remember { mutableStateOf(false) }
+
+  LaunchedEffect(isFocused) {
+    if (isFocused) {
+      fieldGainedFocus = false
+      focusRequester.requestFocus()
+    }
+  }
 
   Surface(
     modifier = modifier.heightIn(min = 48.dp),
@@ -847,29 +1014,60 @@ private fun BrowserOmnibox(
         }
       }
 
-      Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
-        if (value.text.isEmpty()) {
+      if (isFocused) {
+        Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+          if (value.text.isEmpty()) {
+            Text(
+              text = if (isPrivate) "Búsqueda privada" else "Buscar en $searchEngineName o escribir URL",
+              style = MaterialTheme.typography.bodyMedium,
+              color = mutedTint,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = contentTint),
+            cursorBrush = SolidColor(if (isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+            modifier =
+              Modifier.fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { state ->
+                  if (state.isFocused) {
+                    fieldGainedFocus = true
+                  } else if (fieldGainedFocus) {
+                    onEndEditing()
+                  }
+                }
+                .testTag("browser_address_input"),
+          )
+        }
+      } else {
+        Box(
+          modifier =
+            Modifier.weight(1f)
+              .heightIn(min = 48.dp)
+              .clickable(onClick = onStartEditing)
+              .padding(horizontal = 2.dp)
+              .testTag("browser_address_input"),
+          contentAlignment = Alignment.CenterStart,
+        ) {
           Text(
-            text = if (isPrivate) "Búsqueda privada" else "Buscar o escribir dirección",
+            text =
+              displayDomain.ifBlank {
+                if (isPrivate) "Búsqueda privada" else "Buscar en $searchEngineName o escribir URL"
+              },
             style = MaterialTheme.typography.bodyMedium,
-            color = mutedTint,
+            fontWeight = if (displayDomain.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+            color = if (displayDomain.isNotBlank()) contentTint else mutedTint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
         }
-        BasicTextField(
-          value = value,
-          onValueChange = onValueChange,
-          singleLine = true,
-          textStyle = MaterialTheme.typography.bodyMedium.copy(color = contentTint),
-          cursorBrush = SolidColor(if (isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary),
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-          keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-          modifier =
-            Modifier.fillMaxWidth()
-              .onFocusChanged { onFocusChanged(it.isFocused) }
-              .testTag("browser_address_input"),
-        )
       }
 
       if (isDesktopMode && !isFocused) {

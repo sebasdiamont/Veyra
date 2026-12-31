@@ -181,14 +181,14 @@ class BrowserSessionManagerTest {
     assertEquals(
       UrlParseResult.Search(
         query = "kotlin multiplataforma",
-        url = "https://duckduckgo.com/?q=kotlin%20multiplataforma",
+        url = "https://www.google.com/search?q=kotlin%20multiplataforma",
       ),
       searchResult,
     )
     assertEquals(
       listOf(
         "https://example.org/docs",
-        "https://duckduckgo.com/?q=kotlin%20multiplataforma",
+        "https://www.google.com/search?q=kotlin%20multiplataforma",
       ),
       harness.createdHandles[activeId]?.loadedUris,
     )
@@ -234,5 +234,31 @@ class BrowserSessionManagerTest {
     assertEquals(1, harness.createdHandles[tab2]?.closeCount)
     assertNull(harness.manager.activeTab)
     assertTrue(harness.manager.snapshot.value.tabs.isEmpty())
+  }
+
+  @Test
+  fun `goBack closes child tab with openerTabId when history is empty and returns to opener`() {
+    val harness = Harness()
+    val openerTab = harness.manager.createTab(initialUrl = "https://www.google.com/search?q=veyra")
+    val childTab =
+      harness.manager.createTab(
+        initialUrl = "https://mozilla.org",
+        select = true,
+        openerTabId = openerTab,
+      )
+
+    assertEquals(childTab, harness.manager.snapshot.value.activeTabId)
+    assertTrue(harness.manager.canGoBackOrReturnToOpener(childTab))
+
+    // Without native history, goBack closes the child tab and restores the opener tab.
+    harness.manager.goBack(childTab)
+    assertEquals(1, harness.createdHandles[childTab]?.closeCount)
+    assertEquals(openerTab, harness.manager.snapshot.value.activeTabId)
+    assertNull(harness.manager.getTabState(childTab))
+    assertFalse(harness.manager.canGoBackOrReturnToOpener(openerTab))
+
+    // Even when canGoBack flag is stale, goBack delegates to the active handle.
+    harness.manager.goBack(openerTab)
+    assertEquals(1, harness.createdHandles[openerTab]?.goBackCount)
   }
 }

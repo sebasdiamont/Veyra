@@ -211,6 +211,7 @@ data class BrowserTabState(
   val translation: PageTranslationState = PageTranslationState(),
   val isReaderModeActive: Boolean = false,
   val blockedTrackersCount: Int = 0,
+  val openerTabId: BrowserTabId? = null,
   val createdAtMillis: Long = System.currentTimeMillis(),
   val lastActiveAtMillis: Long = createdAtMillis,
 ) {
@@ -299,12 +300,13 @@ data class SearchEngineConfig(
         searchUrlTemplate = "https://www.ecosia.org/search?q=$QUERY_PLACEHOLDER",
       )
 
-    val PRESETS: List<SearchEngineConfig> = listOf(DUCK_DUCK_GO, GOOGLE, BING, ECOSIA)
+    val PRESETS: List<SearchEngineConfig> = listOf(GOOGLE, DUCK_DUCK_GO, BING, ECOSIA)
 
-    val DEFAULT: SearchEngineConfig = DUCK_DUCK_GO
+    val DEFAULT: SearchEngineConfig = GOOGLE
 
     fun fromKey(key: String, customTemplate: String? = null): SearchEngineConfig =
       when (key.uppercase()) {
+        "DUCK_DUCK_GO" -> DUCK_DUCK_GO
         "GOOGLE" -> GOOGLE
         "BING" -> BING
         "ECOSIA" -> ECOSIA
@@ -318,7 +320,7 @@ data class SearchEngineConfig(
             DEFAULT
           }
         }
-        else -> DUCK_DUCK_GO
+        else -> GOOGLE
       }
   }
 }

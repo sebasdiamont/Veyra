@@ -40,7 +40,7 @@ enum class DefaultPermissionPolicy(val label: String) {
 }
 
 data class BrowserPreferences(
-  val searchEngineKey: String = "DUCK_DUCK_GO",
+  val searchEngineKey: String = "GOOGLE",
   val customSearchTemplate: String = "",
   val homePageUrl: String = "",
   val startupBehavior: StartupBehavior = StartupBehavior.RESTORE_SESSION,
@@ -123,7 +123,7 @@ class DataStoreBrowserPreferencesStore(
 
   private fun Preferences.toBrowserPreferences(): BrowserPreferences =
     BrowserPreferences(
-      searchEngineKey = this[KEY_SEARCH_ENGINE] ?: "DUCK_DUCK_GO",
+      searchEngineKey = this[KEY_SEARCH_ENGINE] ?: "GOOGLE",
       customSearchTemplate = this[KEY_CUSTOM_SEARCH] ?: "",
       homePageUrl = this[KEY_HOME_PAGE] ?: "",
       startupBehavior =

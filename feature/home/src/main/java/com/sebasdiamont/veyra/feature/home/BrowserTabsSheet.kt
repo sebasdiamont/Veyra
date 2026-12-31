@@ -1,10 +1,13 @@
 package com.sebasdiamont.veyra.feature.home
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,44 +15,48 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,26 +64,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowserTabState
 import com.sebasdiamont.veyra.core.engine.TabGroup
 import com.sebasdiamont.veyra.core.engine.TabGroupColor
 import com.sebasdiamont.veyra.core.engine.TabGroupId
+import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class TabSwitcherSegment {
+  NORMAL,
+  GROUPS,
+  PRIVATE,
+}
+
+/**
+ * Full-screen Chrome-inspired tab switcher featuring a 2-column portrait card grid, real page
+ * thumbnails keyed to [thumbnailsVersion], live tab search, normal/groups/private switcher, and
+ * clean card headers.
+ */
 @Composable
 fun BrowserTabsOverviewSheet(
   tabs: List<BrowserTabState>,
   activeTabId: BrowserTabId?,
   groups: List<TabGroup>,
   canRestoreClosedTab: Boolean,
+  thumbnailsVersion: Long = 0L,
   thumbnailProvider: (BrowserTabId) -> Bitmap?,
   onSelectTab: (BrowserTabId) -> Unit,
   onCloseTab: (BrowserTabId) -> Unit,
@@ -90,94 +113,286 @@ fun BrowserTabsOverviewSheet(
   onMoveTabToGroup: (BrowserTabId, TabGroupId?) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var showPrivate by remember { mutableStateOf(tabs.firstOrNull { it.id == activeTabId }?.isPrivate == true) }
+  BackHandler(onBack = onDismiss)
+
+  val isDark = VeyraTheme.extendedColors.isDark
+  val initialSegment =
+    if (tabs.firstOrNull { it.id == activeTabId }?.isPrivate == true) TabSwitcherSegment.PRIVATE
+    else TabSwitcherSegment.NORMAL
+
+  var segment by remember { mutableStateOf(initialSegment) }
   var selectedGroupFilter by remember { mutableStateOf<TabGroupId?>(null) }
+  var searchQuery by remember { mutableStateOf("") }
+  var showOverflowMenu by remember { mutableStateOf(false) }
   var showCreateGroupDialog by remember { mutableStateOf(false) }
 
+  val normalCount = remember(tabs) { tabs.count { !it.isPrivate } }
+  val privateCount = remember(tabs) { tabs.count { it.isPrivate } }
+  val isPrivateView = segment == TabSwitcherSegment.PRIVATE
+
   val filteredTabs =
-    remember(tabs, showPrivate, selectedGroupFilter) {
+    remember(tabs, segment, selectedGroupFilter, searchQuery) {
+      val needle = searchQuery.trim().lowercase()
       tabs.filter { tab ->
-        tab.isPrivate == showPrivate &&
-          (showPrivate || selectedGroupFilter == null || tab.groupId == selectedGroupFilter)
+        val matchesSegment =
+          when (segment) {
+            TabSwitcherSegment.NORMAL -> !tab.isPrivate
+            TabSwitcherSegment.GROUPS ->
+              !tab.isPrivate &&
+                (selectedGroupFilter == null || tab.groupId == selectedGroupFilter)
+            TabSwitcherSegment.PRIVATE -> tab.isPrivate
+          }
+        if (!matchesSegment) return@filter false
+        if (needle.isEmpty()) return@filter true
+        tab.title.lowercase().contains(needle) ||
+          tab.domain.lowercase().contains(needle) ||
+          tab.url.lowercase().contains(needle)
       }
     }
 
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    modifier = Modifier.testTag("tabs_overview_sheet"),
+  val screenBg =
+    when {
+      isPrivateView -> Color(0xFF14101D)
+      isDark -> Color(0xFF121018)
+      else -> MaterialTheme.colorScheme.background
+    }
+  val chromeControlBg =
+    when {
+      isPrivateView -> Color(0xFF261E36)
+      isDark -> Color(0xFF231F2E)
+      else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+  val controlContent =
+    if (isPrivateView || isDark) Color(0xFFEDE8F5) else MaterialTheme.colorScheme.onSurface
+  val mutedContent =
+    if (isPrivateView || isDark) Color(0xFFB4AAC6) else MaterialTheme.colorScheme.onSurfaceVariant
+
+  Surface(
+    modifier = Modifier.fillMaxSize().testTag("tabs_overview_sheet"),
+    color = screenBg,
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier =
+        Modifier.fillMaxSize()
+          .statusBarsPadding()
+          .navigationBarsPadding(),
     ) {
-      // Header
+      // Chrome-style top bar: [ + ]    [ (count) | (grid) | (incognito) ]    [ ⋮ ]
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(
-          text = if (showPrivate) "Pestañas privadas" else "Pestañas abiertas",
-          style = MaterialTheme.typography.titleLarge,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          if (!showPrivate && canRestoreClosedTab) {
-            IconButton(
-              onClick = onRestoreClosedTab,
-              modifier = Modifier.testTag("restore_closed_tab_button"),
+        // Left rounded-square "+" button
+        Surface(
+          onClick = {
+            val targetGroup = if (segment == TabSwitcherSegment.GROUPS) selectedGroupFilter else null
+            onNewTab(isPrivateView, targetGroup)
+          },
+          shape = RoundedCornerShape(14.dp),
+          color = if (isPrivateView) Color(0xFFCEBBFF) else MaterialTheme.colorScheme.primaryContainer,
+          modifier = Modifier.size(48.dp).testTag("tabs_overview_new_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = if (isPrivateView) "Nueva pestaña privada" else "Nueva pestaña",
+              tint =
+                if (isPrivateView) Color(0xFF22133F)
+                else MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.size(24.dp),
+            )
+          }
+        }
+
+        // Center pill switcher
+        Surface(
+          shape = RoundedCornerShape(18.dp),
+          color = chromeControlBg,
+        ) {
+          Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            ChromeSwitcherSegmentButton(
+              selected = segment == TabSwitcherSegment.NORMAL,
+              selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
+              onClick = { segment = TabSwitcherSegment.NORMAL },
+              contentDescription = "Pestañas normales ($normalCount)",
+              modifier = Modifier.testTag("tabs_segment_normal"),
             ) {
-              Icon(Icons.Outlined.Restore, contentDescription = "Restaurar última pestaña cerrada")
+              Surface(
+                modifier = Modifier.size(20.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Transparent,
+                border =
+                  BorderStroke(
+                    width = 1.6.dp,
+                    color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
+                  ),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Text(
+                    text = normalCount.coerceAtMost(99).toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
+                  )
+                }
+              }
+            }
+
+            ChromeSwitcherSegmentButton(
+              selected = segment == TabSwitcherSegment.GROUPS,
+              selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
+              onClick = { segment = TabSwitcherSegment.GROUPS },
+              contentDescription = "Grupos de pestañas",
+              modifier = Modifier.testTag("tabs_segment_groups"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.GridView,
+                contentDescription = null,
+                tint = if (segment == TabSwitcherSegment.GROUPS) controlContent else mutedContent,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            ChromeSwitcherSegmentButton(
+              selected = segment == TabSwitcherSegment.PRIVATE,
+              selectedBg = Color(0xFF47366E),
+              onClick = { segment = TabSwitcherSegment.PRIVATE },
+              contentDescription = "Pestañas privadas ($privateCount)",
+              modifier = Modifier.testTag("tabs_segment_private"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.VisibilityOff,
+                contentDescription = null,
+                tint =
+                  if (segment == TabSwitcherSegment.PRIVATE) Color(0xFFE7DCFF) else mutedContent,
+                modifier = Modifier.size(20.dp),
+              )
             }
           }
+        }
+
+        // Right overflow menu
+        Box {
           IconButton(
-            onClick = { if (showPrivate) onCloseAllPrivateTabs() else onCloseAllTabs() },
-            modifier = Modifier.testTag("close_all_tabs_button"),
+            onClick = { showOverflowMenu = true },
+            modifier = Modifier.testTag("tabs_overflow_button"),
           ) {
-            Icon(Icons.Outlined.DeleteSweep, contentDescription = "Cerrar todas las pestañas")
+            Icon(
+              imageVector = Icons.Rounded.MoreVert,
+              contentDescription = "Más opciones de pestañas",
+              tint = controlContent,
+            )
           }
-          FilledTonalButton(
-            onClick = { onNewTab(showPrivate, if (showPrivate) null else selectedGroupFilter) },
-            modifier = Modifier.heightIn(min = 48.dp).testTag("tabs_overview_new_button"),
+          DropdownMenu(
+            expanded = showOverflowMenu,
+            onDismissRequest = { showOverflowMenu = false },
           ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(4.dp))
-            Text(if (showPrivate) "Privada" else "Nueva")
+            if (!isPrivateView && canRestoreClosedTab) {
+              DropdownMenuItem(
+                text = { Text("Restaurar pestaña cerrada") },
+                leadingIcon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
+                onClick = {
+                  showOverflowMenu = false
+                  onRestoreClosedTab()
+                },
+                modifier = Modifier.testTag("restore_closed_tab_button"),
+              )
+            }
+            if (!isPrivateView) {
+              DropdownMenuItem(
+                text = { Text("Nuevo grupo de pestañas") },
+                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                onClick = {
+                  showOverflowMenu = false
+                  showCreateGroupDialog = true
+                },
+                modifier = Modifier.testTag("create_tab_group_button"),
+              )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+              text = {
+                Text(if (isPrivateView) "Cerrar todas las privadas" else "Cerrar todas las pestañas")
+              },
+              leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
+              onClick = {
+                showOverflowMenu = false
+                if (isPrivateView) onCloseAllPrivateTabs() else onCloseAllTabs()
+              },
+              modifier = Modifier.testTag("close_all_tabs_button"),
+            )
           }
         }
       }
 
-      // Normal / Private segmented switcher
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        val normalCount = tabs.count { !it.isPrivate }
-        val privateCount = tabs.count { it.isPrivate }
-        SegmentedButton(
-          selected = !showPrivate,
-          onClick = { showPrivate = false },
-          shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) {
-          Text("Normales ($normalCount)")
-        }
-        SegmentedButton(
-          selected = showPrivate,
-          onClick = { showPrivate = true },
-          shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-          icon = {
-            Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp))
-          },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) {
-          Text("Privadas ($privateCount)")
-        }
-      }
-
-      // Group filter row (normal tabs only)
-      if (!showPrivate) {
+      // Chrome-style pill search bar: "Buscar pestañas"
+      Surface(
+        modifier =
+          Modifier.fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .padding(bottom = 10.dp)
+            .heightIn(min = 50.dp),
+        shape = CircleShape,
+        color = chromeControlBg,
+      ) {
         Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = mutedContent,
+            modifier = Modifier.size(20.dp),
+          )
+          Box(modifier = Modifier.weight(1f).padding(vertical = 13.dp)) {
+            if (searchQuery.isEmpty()) {
+              Text(
+                text = if (isPrivateView) "Buscar pestañas privadas" else "Buscar pestañas",
+                style = MaterialTheme.typography.bodyLarge,
+                color = mutedContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            BasicTextField(
+              value = searchQuery,
+              onValueChange = { searchQuery = it },
+              singleLine = true,
+              textStyle = MaterialTheme.typography.bodyLarge.copy(color = controlContent),
+              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+              modifier = Modifier.fillMaxWidth().testTag("tabs_search_input"),
+            )
+          }
+          if (searchQuery.isNotEmpty()) {
+            IconButton(onClick = { searchQuery = "" }) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Limpiar búsqueda",
+                tint = mutedContent,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
+      }
+
+      // Group filter row shown cleanly only in Groups view
+      if (segment == TabSwitcherSegment.GROUPS) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 14.dp)
+              .padding(bottom = 8.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -195,20 +410,18 @@ fun BrowserTabsOverviewSheet(
                 selectedGroupFilter = if (selectedGroupFilter == group.id) null else group.id
               },
               leadingIcon = {
-                Box(
-                  modifier =
-                    Modifier.size(10.dp).background(groupColor, RoundedCornerShape(5.dp))
-                )
+                Box(modifier = Modifier.size(10.dp).background(groupColor, CircleShape))
               },
               label = { Text(group.name) },
               trailingIcon = {
                 Icon(
                   Icons.Rounded.Close,
                   contentDescription = "Eliminar grupo ${group.name}",
-                  modifier = Modifier.size(16.dp).clickable {
-                    if (selectedGroupFilter == group.id) selectedGroupFilter = null
-                    onDeleteGroup(group.id)
-                  },
+                  modifier =
+                    Modifier.size(16.dp).clickable {
+                      if (selectedGroupFilter == group.id) selectedGroupFilter = null
+                      onDeleteGroup(group.id)
+                    },
                 )
               },
               modifier = Modifier.heightIn(min = 48.dp),
@@ -221,39 +434,69 @@ fun BrowserTabsOverviewSheet(
               Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
             },
             label = { Text("+ Grupo") },
-            modifier = Modifier.heightIn(min = 48.dp).testTag("create_tab_group_button"),
+            modifier = Modifier.heightIn(min = 48.dp),
           )
         }
       }
 
+      // Main 2-column vertical grid of tall portrait tab cards
       if (filteredTabs.isEmpty()) {
         Box(
-          modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+          modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
           contentAlignment = Alignment.Center,
         ) {
-          Text(
-            text =
-              if (showPrivate) "No hay pestañas privadas abiertas."
-              else "No hay pestañas en esta vista.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Icon(
+              imageVector =
+                if (isPrivateView) Icons.Outlined.VisibilityOff else Icons.Rounded.GridView,
+              contentDescription = null,
+              tint = mutedContent.copy(alpha = 0.65f),
+              modifier = Modifier.size(44.dp),
+            )
+            Text(
+              text =
+                when {
+                  searchQuery.isNotBlank() -> "No hay pestañas que coincidan"
+                  isPrivateView -> "Sin pestañas privadas abiertas"
+                  else -> "No hay pestañas abiertas"
+                },
+              style = MaterialTheme.typography.titleMedium,
+              color = controlContent,
+            )
+            if (searchQuery.isBlank()) {
+              FilledTonalButton(
+                onClick = {
+                  val targetGroup = if (segment == TabSwitcherSegment.GROUPS) selectedGroupFilter else null
+                  onNewTab(isPrivateView, targetGroup)
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isPrivateView) "Nueva privada" else "Nueva pestaña")
+              }
+            }
+          }
         }
       } else {
         LazyVerticalGrid(
-          columns = GridCells.Adaptive(minSize = 152.dp),
-          modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          contentPadding = PaddingValues(vertical = 4.dp),
+          columns = GridCells.Fixed(2),
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 20.dp),
         ) {
           items(filteredTabs, key = { it.id.value }) { tab ->
-            TabOverviewCard(
+            ChromeTabCard(
               tab = tab,
               isActive = tab.id == activeTabId,
+              isDark = isDark || isPrivateView,
               groups = groups,
               groupColor = groups.firstOrNull { it.id == tab.groupId }?.color?.toComposeColor(),
-              thumbnail = remember(tab.id) { thumbnailProvider(tab.id) },
+              thumbnail = remember(tab.id, thumbnailsVersion) { thumbnailProvider(tab.id) },
               onSelect = { onSelectTab(tab.id) },
               onClose = { onCloseTab(tab.id) },
               onCloseOthers = { onCloseOtherTabs(tab.id) },
@@ -277,9 +520,32 @@ fun BrowserTabsOverviewSheet(
 }
 
 @Composable
-private fun TabOverviewCard(
+private fun ChromeSwitcherSegmentButton(
+  selected: Boolean,
+  selectedBg: Color,
+  onClick: () -> Unit,
+  contentDescription: String,
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(14.dp),
+    color = if (selected) selectedBg else Color.Transparent,
+    modifier = modifier.heightIn(min = 42.dp).width(52.dp),
+  ) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+      content()
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChromeTabCard(
   tab: BrowserTabState,
   isActive: Boolean,
+  isDark: Boolean,
   groups: List<TabGroup>,
   groupColor: Color?,
   thumbnail: Bitmap?,
@@ -288,143 +554,228 @@ private fun TabOverviewCard(
   onCloseOthers: () -> Unit,
   onMoveToGroup: (TabGroupId?) -> Unit,
 ) {
-  var showMenu by remember { mutableStateOf(false) }
-  val borderColor =
-    when {
-      isActive && tab.isPrivate -> Color(0xFF9C7CFF)
-      isActive -> MaterialTheme.colorScheme.primary
-      groupColor != null -> groupColor.copy(alpha = 0.7f)
-      else -> MaterialTheme.colorScheme.outlineVariant
-    }
+  var showLongPressMenu by remember { mutableStateOf(false) }
 
-  Surface(
-    modifier =
-      Modifier.fillMaxWidth()
-        .clickable(onClick = onSelect)
-        .testTag("tab_card_${tab.id.value}"),
-    shape = RoundedCornerShape(16.dp),
-    color =
-      if (tab.isPrivate) {
-        Color(0xFF211B2E)
-      } else {
-        MaterialTheme.colorScheme.surfaceContainer
-      },
-    border = BorderStroke(if (isActive) 2.dp else 1.dp, borderColor),
-  ) {
-    Column {
-      // Card header
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(
-          imageVector = if (tab.isPrivate) Icons.Outlined.VisibilityOff else Icons.Outlined.Public,
-          contentDescription = null,
-          tint = if (tab.isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.size(6.dp))
-        Text(
-          text = tab.displayTitle.ifBlank { "Nueva pestaña" },
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-          color = if (tab.isPrivate) Color.White else MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        Box {
-          IconButton(onClick = { showMenu = true }) {
+  // Active card uses soft Veyra purple frame just like Chrome's highlighted active tab card
+  val frameColor =
+    when {
+      isActive && tab.isPrivate -> Color(0xFFCEBBFF)
+      isActive && isDark -> Color(0xFFD5C5FF)
+      isActive -> MaterialTheme.colorScheme.primary
+      tab.isPrivate -> Color(0xFF281F38)
+      isDark -> Color(0xFF24202F)
+      else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+  val headerContentColor =
+    when {
+      isActive && (isDark || tab.isPrivate) -> Color(0xFF1E1336)
+      isActive -> MaterialTheme.colorScheme.onPrimary
+      isDark || tab.isPrivate -> Color(0xFFECE6F5)
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+  val domain = tab.domain
+  val displayTitle =
+    tab.title.trim().ifBlank {
+      domain.ifBlank { if (tab.isPrivate) "Pestaña privada" else "Nueva pestaña" }
+    }
+  val badgeTint = remember(domain, tab.isPrivate) {
+    if (tab.isPrivate) Color(0xFF8C6FE8) else tabAccentColor(domain)
+  }
+
+  Box {
+    Surface(
+      modifier =
+        Modifier.fillMaxWidth()
+          .aspectRatio(0.76f)
+          .clip(RoundedCornerShape(20.dp))
+          .combinedClickable(
+            onClick = onSelect,
+            onLongClick = { showLongPressMenu = true },
+          )
+          .testTag("tab_card_${tab.id.value}"),
+      shape = RoundedCornerShape(20.dp),
+      color = frameColor,
+      border =
+        if (!isActive && groupColor != null) BorderStroke(1.5.dp, groupColor.copy(alpha = 0.85f))
+        else null,
+    ) {
+      Column(modifier = Modifier.fillMaxSize()) {
+        // Ultra-clean Chrome header: favicon/monogram + 1-line title + × close button
+        Row(
+          modifier = Modifier.fillMaxWidth().height(42.dp).padding(start = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(badgeTint.copy(alpha = if (isActive) 0.28f else 0.22f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (tab.isPrivate) {
+              Icon(
+                imageVector = Icons.Outlined.VisibilityOff,
+                contentDescription = null,
+                tint = headerContentColor,
+                modifier = Modifier.size(12.dp),
+              )
+            } else {
+              val initial = (domain.firstOrNull() ?: displayTitle.firstOrNull() ?: 'V').uppercaseChar()
+              Text(
+                text = initial.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isActive) headerContentColor else badgeTint,
+              )
+            }
+          }
+          Spacer(Modifier.width(7.dp))
+          Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = headerContentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(
+            onClick = onClose,
+            modifier = Modifier.testTag("close_tab_card_${tab.id.value}"),
+          ) {
             Icon(
-              Icons.Rounded.MoreVert,
-              contentDescription = "Más opciones de pestaña",
-              tint = if (tab.isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.onSurfaceVariant,
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Cerrar pestaña",
+              tint = headerContentColor.copy(alpha = 0.88f),
               modifier = Modifier.size(18.dp),
             )
           }
-          DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-            DropdownMenuItem(
-              text = { Text("Cerrar otras pestañas") },
-              onClick = {
-                showMenu = false
-                onCloseOthers()
-              },
+        }
+
+        // Tall rounded preview viewport
+        Box(
+          modifier =
+            Modifier.weight(1f)
+              .fillMaxWidth()
+              .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(if (tab.isPrivate) Color(0xFF1A1426) else Color(0xFF1B1922)),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (thumbnail != null && !thumbnail.isRecycled) {
+            Image(
+              bitmap = thumbnail.asImageBitmap(),
+              contentDescription = displayTitle,
+              contentScale = ContentScale.Crop,
+              alignment = Alignment.TopCenter,
+              modifier = Modifier.fillMaxSize(),
             )
-            if (!tab.isPrivate && groups.isNotEmpty()) {
-              groups.forEach { g ->
-                DropdownMenuItem(
-                  text = { Text("Mover a: ${g.name}") },
-                  onClick = {
-                    showMenu = false
-                    onMoveToGroup(g.id)
-                  },
-                )
-              }
-              if (tab.groupId != null) {
-                DropdownMenuItem(
-                  text = { Text("Quitar de grupo") },
-                  onClick = {
-                    showMenu = false
-                    onMoveToGroup(null)
-                  },
+          } else {
+            // Styled domain preview fallback — never an empty blank box
+            Box(
+              modifier =
+                Modifier.fillMaxSize()
+                  .background(
+                    Brush.verticalGradient(
+                      colors =
+                        if (isDark || tab.isPrivate) {
+                          listOf(badgeTint.copy(alpha = 0.24f), Color(0xFF191522))
+                        } else {
+                          listOf(badgeTint.copy(alpha = 0.16f), MaterialTheme.colorScheme.surface)
+                        }
+                    )
+                  ),
+              contentAlignment = Alignment.Center,
+            ) {
+              Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(14.dp),
+              ) {
+                Surface(
+                  modifier = Modifier.size(48.dp),
+                  shape = RoundedCornerShape(14.dp),
+                  color = badgeTint.copy(alpha = 0.22f),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    if (tab.isLoading) {
+                      CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = badgeTint,
+                        modifier = Modifier.size(22.dp),
+                      )
+                    } else if (tab.isPrivate) {
+                      Icon(
+                        imageVector = Icons.Outlined.VisibilityOff,
+                        contentDescription = null,
+                        tint = Color(0xFFD5C5FF),
+                        modifier = Modifier.size(24.dp),
+                      )
+                    } else {
+                      val ch = (domain.firstOrNull() ?: displayTitle.firstOrNull() ?: 'V').uppercaseChar()
+                      Text(
+                        text = ch.toString(),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeTint,
+                      )
+                    }
+                  }
+                }
+                Text(
+                  text = domain.ifBlank { if (tab.isPrivate) "Privado" else "Veyra" },
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (isDark || tab.isPrivate) Color(0xFFDAD2E8) else MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
             }
           }
         }
-        IconButton(onClick = onClose, modifier = Modifier.testTag("close_tab_card_${tab.id.value}")) {
-          Icon(
-            Icons.Rounded.Close,
-            contentDescription = "Cerrar pestaña",
-            tint = if (tab.isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
-        }
       }
+    }
 
-      // Thumbnail area
-      Box(
-        modifier =
-          Modifier.fillMaxWidth()
-            .height(92.dp)
-            .padding(horizontal = 8.dp)
-            .background(
-              color =
-                if (tab.isPrivate) Color(0xFF171222)
-                else MaterialTheme.colorScheme.surfaceContainerLowest,
-              shape = RoundedCornerShape(10.dp),
-            ),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (thumbnail != null && !thumbnail.isRecycled) {
-          Image(
-            bitmap = thumbnail.asImageBitmap(),
-            contentDescription = tab.displayTitle,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().height(92.dp),
-          )
-        } else {
-          Text(
-            text = tab.domain.ifBlank { "Veyra" },
-            style = MaterialTheme.typography.bodySmall,
-            color =
-              if (tab.isPrivate) Color(0xFFB39EE8)
-              else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
-      // Domain footer
-      Text(
-        text = tab.domain.ifBlank { tab.url.ifBlank { "about:blank" } },
-        style = MaterialTheme.typography.labelSmall,
-        color = if (tab.isPrivate) Color(0xFFB39EE8) else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+    // Long-press context menu keeping card headers ultra clean
+    DropdownMenu(
+      expanded = showLongPressMenu,
+      onDismissRequest = { showLongPressMenu = false },
+    ) {
+      DropdownMenuItem(
+        text = { Text("Cerrar pestaña") },
+        onClick = {
+          showLongPressMenu = false
+          onClose()
+        },
       )
+      DropdownMenuItem(
+        text = { Text("Cerrar otras pestañas") },
+        onClick = {
+          showLongPressMenu = false
+          onCloseOthers()
+        },
+      )
+      if (!tab.isPrivate && groups.isNotEmpty()) {
+        HorizontalDivider()
+        groups.forEach { g ->
+          DropdownMenuItem(
+            text = { Text("Mover a: ${g.name}") },
+            onClick = {
+              showLongPressMenu = false
+              onMoveToGroup(g.id)
+            },
+          )
+        }
+        if (tab.groupId != null) {
+          DropdownMenuItem(
+            text = { Text("Quitar de grupo") },
+            onClick = {
+              showLongPressMenu = false
+              onMoveToGroup(null)
+            },
+          )
+        }
+      }
     }
   }
 }
@@ -457,10 +808,7 @@ private fun CreateTabGroupDialog(
               selected = selectedColor == color,
               onClick = { selectedColor = color },
               leadingIcon = {
-                Box(
-                  modifier =
-                    Modifier.size(10.dp).background(color.toComposeColor(), RoundedCornerShape(5.dp))
-                )
+                Box(modifier = Modifier.size(10.dp).background(color.toComposeColor(), CircleShape))
               },
               label = { Text(color.label) },
               modifier = Modifier.heightIn(min = 48.dp),
@@ -483,6 +831,20 @@ private fun CreateTabGroupDialog(
       }
     },
   )
+}
+
+private fun tabAccentColor(domain: String): Color {
+  val palette =
+    listOf(
+      Color(0xFF9C7CFF),
+      Color(0xFF6B85FF),
+      Color(0xFF33B8AC),
+      Color(0xFFEB6B96),
+      Color(0xFFF0A948),
+      Color(0xFF5FA8E8),
+    )
+  if (domain.isBlank()) return palette.first()
+  return palette[abs(domain.hashCode()) % palette.size]
 }
 
 private fun TabGroupColor.toComposeColor(): Color =

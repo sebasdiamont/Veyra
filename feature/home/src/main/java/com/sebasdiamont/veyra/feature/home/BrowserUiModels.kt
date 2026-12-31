@@ -112,6 +112,14 @@ data class BrowserUiState(
   val normalTabCount: Int
     get() = tabs.count { !it.isPrivate }
 
+  val canGoBackActiveTab: Boolean
+    get() {
+      val tab = activeTab ?: return false
+      if (tab.canGoBack) return true
+      val openerId = tab.openerTabId
+      return openerId != null && tabs.any { it.id == openerId }
+    }
+
   val activeDownloadsCount: Int
     get() =
       downloads.count {

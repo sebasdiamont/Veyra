@@ -93,8 +93,8 @@ fun SettingsScreen(
           SettingsSectionCard("Motor de búsqueda") {
             val engineOptions =
               listOf(
-                "DUCK_DUCK_GO" to "DuckDuckGo",
                 "GOOGLE" to "Google",
+                "DUCK_DUCK_GO" to "DuckDuckGo",
                 "BING" to "Bing",
                 "ECOSIA" to "Ecosia",
                 "CUSTOM" to "Personalizado",

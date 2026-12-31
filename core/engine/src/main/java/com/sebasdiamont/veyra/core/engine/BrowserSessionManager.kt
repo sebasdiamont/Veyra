@@ -87,6 +87,7 @@ class BrowserSessionManager(
     groupId: TabGroupId? = null,
     restoredSessionState: String? = null,
     preferredTabId: BrowserTabId? = null,
+    openerTabId: BrowserTabId? = null,
   ): BrowserTabId {
     val tabId = preferredTabId ?: tabIdGenerator()
     val now = clockMillis()
@@ -103,7 +104,9 @@ class BrowserSessionManager(
           isDesktopMode = isDesktopMode,
           groupId = effectiveGroupId,
           onStateChanged = { updated -> handleTabStateChanged(updated) },
-          onNewTabRequested = { uri, privateFlag -> handleNewSessionRequest(uri, privateFlag) },
+          onNewTabRequested = { uri, privateFlag ->
+            handleNewSessionRequest(uri, privateFlag, openerTabId = tabId)
+          },
           onCloseRequested = { requestedId -> closeTab(requestedId) },
         )
       } else {
@@ -112,38 +115,33 @@ class BrowserSessionManager(
           initialUrl = normalizedInitialUrl,
           createdAtMillis = now,
           onStateChanged = { updated -> handleTabStateChanged(updated) },
-          onNewTabRequested = { uri -> handleNewSessionRequest(uri, false) },
+          onNewTabRequested = { uri ->
+            handleNewSessionRequest(uri, false, openerTabId = tabId)
+          },
           onCloseRequested = { requestedId -> closeTab(requestedId) },
         )
       }
 
     synchronized(lock) {
       handles[tabId] = handle
+      val validOpenerId = openerTabId?.takeIf { it != tabId && handles.containsKey(it) }
       tabStates[tabId] =
         handle.state.value.let { base ->
           if (sessionFactory is AdvancedTabSessionFactory) {
-            base
+            base.copy(openerTabId = validOpenerId)
           } else {
             base.copy(
               isPrivate = isPrivate,
               isDesktopMode = isDesktopMode,
               groupId = effectiveGroupId,
+              openerTabId = validOpenerId,
             )
           }
         }
       if (select || activeTabId == null) {
         activeTabId = tabId
         handle.markActive(now)
-        tabStates[tabId] =
-          if (sessionFactory is AdvancedTabSessionFactory) {
-            handle.state.value
-          } else {
-            handle.state.value.copy(
-              isPrivate = isPrivate,
-              isDesktopMode = isDesktopMode,
-              groupId = effectiveGroupId,
-            )
-          }
+        tabStates[tabId] = mergeLocalMetaLocked(tabId, handle.state.value)
       }
       publishLocked()
     }
@@ -210,6 +208,13 @@ class BrowserSessionManager(
         val handle = handles.remove(tabId)
         tabStates.remove(tabId)
         thumbnails.remove(tabId)
+
+        // Clear dangling opener references pointing to the closed tab.
+        tabStates.entries.toList().forEach { (id, state) ->
+          if (state.openerTabId == tabId) {
+            tabStates[id] = state.copy(openerTabId = null)
+          }
+        }
 
         if (activeTabId == tabId) {
           val remainingIds = handles.keys.toList()
@@ -303,8 +308,39 @@ class BrowserSessionManager(
     return parsed
   }
 
+  fun canGoBackOrReturnToOpener(tabId: BrowserTabId? = null): Boolean =
+    synchronized(lock) {
+      val targetId = tabId ?: activeTabId ?: return false
+      val state = tabStates[targetId] ?: return false
+      if (state.canGoBack) return true
+      val openerId = state.openerTabId
+      openerId != null && handles.containsKey(openerId)
+    }
+
+  /**
+   * Navigates back inside GeckoView history when available, or closes a tab spawned by
+   * `target="_blank"`/`window.open` and returns focus to its opener tab.
+   */
   fun goBack(tabId: BrowserTabId? = null) {
-    resolveHandleOrNull(tabId)?.goBack()
+    val action: Triple<TabSessionHandle?, BrowserTabId?, BrowserTabId?> =
+      synchronized(lock) {
+        val targetId = tabId ?: activeTabId ?: return
+        val state = tabStates[targetId]
+        val handle = handles[targetId]
+        val openerId = state?.openerTabId?.takeIf { handles.containsKey(it) }
+        if (state != null && !state.canGoBack && openerId != null) {
+          Triple(null, targetId, openerId)
+        } else {
+          Triple(handle, null, null)
+        }
+      }
+    val (handle, childToClose, openerToSelect) = action
+    if (handle != null) {
+      handle.goBack()
+    } else if (childToClose != null && openerToSelect != null) {
+      closeTab(childToClose)
+      selectTab(openerToSelect)
+    }
   }
 
   fun goForward(tabId: BrowserTabId? = null) {
@@ -511,9 +547,20 @@ class BrowserSessionManager(
     bumpThumbnailVersion()
   }
 
-  private fun handleNewSessionRequest(uri: String, isPrivate: Boolean): GeckoSession? {
+  private fun handleNewSessionRequest(
+    uri: String,
+    isPrivate: Boolean,
+    openerTabId: BrowserTabId,
+  ): GeckoSession? {
     if (!UrlInputParser.isAllowedNavigationUri(uri)) return null
-    val newTabId = createTab(initialUrl = null, select = true, openImmediately = true, isPrivate = isPrivate)
+    val newTabId =
+      createTab(
+        initialUrl = null,
+        select = true,
+        openImmediately = true,
+        isPrivate = isPrivate,
+        openerTabId = openerTabId,
+      )
     return getGeckoSessionOrNull(newTabId)
   }
 
@@ -527,12 +574,18 @@ class BrowserSessionManager(
 
   private fun mergeLocalMetaLocked(tabId: BrowserTabId, incoming: BrowserTabState): BrowserTabState {
     val existing = tabStates[tabId] ?: return incoming
-    if (sessionFactory is AdvancedTabSessionFactory) return incoming
+    val preservedOpener =
+      existing.openerTabId?.takeIf { handles.containsKey(it) && it != tabId }
+    if (sessionFactory is AdvancedTabSessionFactory) {
+      return if (incoming.openerTabId == preservedOpener) incoming
+      else incoming.copy(openerTabId = preservedOpener)
+    }
     return incoming.copy(
       isPrivate = existing.isPrivate,
       isDesktopMode = existing.isDesktopMode,
       groupId = existing.groupId,
       isReaderModeActive = existing.isReaderModeActive,
+      openerTabId = preservedOpener,
     )
   }
 
