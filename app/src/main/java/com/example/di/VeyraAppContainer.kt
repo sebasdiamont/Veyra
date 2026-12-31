@@ -1,14 +1,35 @@
 package com.example.di
 
 import android.content.Context
+import com.sebasdiamont.veyra.core.data.downloads.AndroidDownloadSinkFactory
+import com.sebasdiamont.veyra.core.data.downloads.BrowserDownloadManager
 import com.sebasdiamont.veyra.core.data.local.VeyraDatabase
+import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
+import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferencesStore
+import com.sebasdiamont.veyra.core.data.preferences.DataStoreBrowserPreferencesStore
+import com.sebasdiamont.veyra.core.data.preferences.DefaultPermissionPolicy
+import com.sebasdiamont.veyra.core.data.repository.BrowserDownloadsRepository
+import com.sebasdiamont.veyra.core.data.repository.BrowserLibraryRepository
+import com.sebasdiamont.veyra.core.data.repository.BrowserSitePermissionsRepository
+import com.sebasdiamont.veyra.core.data.repository.BrowserTabPersistenceRepository
 import com.sebasdiamont.veyra.core.data.repository.LocalBrowserRepository
 import com.sebasdiamont.veyra.core.data.repository.RoomLocalBrowserRepository
 import com.sebasdiamont.veyra.core.data.repository.RoomSyncLocalStorage
 import com.sebasdiamont.veyra.core.data.repository.SyncLocalStorage
+import com.sebasdiamont.veyra.core.engine.ArticleExtractor
 import com.sebasdiamont.veyra.core.engine.BrowserEngineConfig
+import com.sebasdiamont.veyra.core.engine.BrowserPermissionKind
+import com.sebasdiamont.veyra.core.engine.BrowserSessionCallbacks
 import com.sebasdiamont.veyra.core.engine.BrowserSessionManager
+import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.GeckoRuntimeProvider
+import com.sebasdiamont.veyra.core.engine.IncomingDownload
+import com.sebasdiamont.veyra.core.engine.PageContextMenuTarget
+import com.sebasdiamont.veyra.core.engine.PendingPermissionPrompt
+import com.sebasdiamont.veyra.core.engine.PermissionDecision
+import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
+import com.sebasdiamont.veyra.core.engine.TextSelectionTarget
+import com.sebasdiamont.veyra.core.engine.TrackingProtectionMode
 import com.sebasdiamont.veyra.core.sync.AndroidConnectivityMonitor
 import com.sebasdiamont.veyra.core.sync.AuthSessionProvider
 import com.sebasdiamont.veyra.core.sync.AutoSyncCoordinator
@@ -16,16 +37,46 @@ import com.sebasdiamont.veyra.core.sync.CloudSyncGateway
 import com.sebasdiamont.veyra.core.sync.ConnectivityMonitor
 import com.sebasdiamont.veyra.core.sync.FirebaseCloudSyncGateway
 import com.sebasdiamont.veyra.core.sync.UnconfiguredCloudSyncGateway
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+
+/** Events emitted synchronously by GeckoView delegates and consumed by the UI layer. */
+sealed interface BrowserEngineEvent {
+  data class DownloadRequested(val download: IncomingDownload) : BrowserEngineEvent
+
+  data class ContextMenuRequested(
+    val tabId: BrowserTabId,
+    val target: PageContextMenuTarget,
+  ) : BrowserEngineEvent
+
+  data class TextSelectionRequested(
+    val tabId: BrowserTabId,
+    val target: TextSelectionTarget,
+  ) : BrowserEngineEvent
+
+  data class ExternalAppUriRequested(val uri: String) : BrowserEngineEvent
+
+  data class PermissionPromptRequested(val prompt: PendingPermissionPrompt) : BrowserEngineEvent
+}
 
 /** Manual constructor DI container keeping module wiring transparent and annotation-free. */
 class VeyraAppContainer(context: Context) {
   private val appContext = context.applicationContext
   private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val isForegroundFlow = MutableStateFlow(false)
+
+  private val _browserEvents = MutableSharedFlow<BrowserEngineEvent>(extraBufferCapacity = 32)
+  val browserEvents: SharedFlow<BrowserEngineEvent> = _browserEvents.asSharedFlow()
+
+  @Volatile private var latestPreferences: BrowserPreferences = BrowserPreferences()
+  private val storedPermissionsCache = ConcurrentHashMap<String, PermissionDecision>()
 
   val geckoRuntimeProvider: GeckoRuntimeProvider by lazy {
     GeckoRuntimeProvider(
@@ -34,8 +85,68 @@ class VeyraAppContainer(context: Context) {
     )
   }
 
+  val preferencesStore: BrowserPreferencesStore by lazy {
+    DataStoreBrowserPreferencesStore(appContext)
+  }
+
+  private val sessionCallbacks: BrowserSessionCallbacks =
+    object : BrowserSessionCallbacks {
+      override fun onDownloadRequested(download: IncomingDownload) {
+        _browserEvents.tryEmit(BrowserEngineEvent.DownloadRequested(download))
+      }
+
+      override fun onContextMenuRequested(tabId: BrowserTabId, target: PageContextMenuTarget) {
+        _browserEvents.tryEmit(BrowserEngineEvent.ContextMenuRequested(tabId, target))
+      }
+
+      override fun onTextSelectionRequested(tabId: BrowserTabId, target: TextSelectionTarget) {
+        _browserEvents.tryEmit(BrowserEngineEvent.TextSelectionRequested(tabId, target))
+      }
+
+      override fun onExternalAppUriRequested(uri: String) {
+        _browserEvents.tryEmit(BrowserEngineEvent.ExternalAppUriRequested(uri))
+      }
+
+      override fun onPermissionPromptRequested(prompt: PendingPermissionPrompt) {
+        _browserEvents.tryEmit(BrowserEngineEvent.PermissionPromptRequested(prompt))
+      }
+
+      override fun resolveStoredPermission(
+        origin: String,
+        kind: BrowserPermissionKind,
+      ): PermissionDecision {
+        val cacheKey = "${origin.trim().lowercase()}|${kind.key}"
+        storedPermissionsCache[cacheKey]?.let { return it }
+        val prefs = latestPreferences
+        val defaultPolicy =
+          when (kind) {
+            BrowserPermissionKind.CAMERA -> prefs.defaultCameraPolicy
+            BrowserPermissionKind.MICROPHONE -> prefs.defaultMicPolicy
+            BrowserPermissionKind.LOCATION -> prefs.defaultLocationPolicy
+            BrowserPermissionKind.NOTIFICATIONS -> prefs.defaultNotificationPolicy
+            BrowserPermissionKind.POPUPS ->
+              if (prefs.blockPopups) DefaultPermissionPolicy.BLOCK else DefaultPermissionPolicy.ASK
+          }
+        return when (defaultPolicy) {
+          DefaultPermissionPolicy.BLOCK -> PermissionDecision.BLOCK
+          DefaultPermissionPolicy.ASK -> PermissionDecision.ASK
+        }
+      }
+
+      override fun isPopupBlockingEnabled(): Boolean = latestPreferences.blockPopups
+
+      override fun isTrackingProtectionEnabled(): Boolean =
+        TrackingProtectionMode.entries
+          .firstOrNull { it.name == latestPreferences.trackingProtectionMode }
+          ?.let { it != TrackingProtectionMode.OFF }
+          ?: true
+    }
+
   val browserSessionManager: BrowserSessionManager by lazy {
-    BrowserSessionManager(runtimeProvider = geckoRuntimeProvider)
+    BrowserSessionManager(
+      runtimeProvider = geckoRuntimeProvider,
+      sessionCallbacks = sessionCallbacks,
+    )
   }
 
   private val database: VeyraDatabase by lazy { VeyraDatabase.getInstance(appContext) }
@@ -46,6 +157,37 @@ class VeyraAppContainer(context: Context) {
       historyDao = database.historyDao(),
     )
   }
+
+  val libraryRepository: BrowserLibraryRepository by lazy {
+    BrowserLibraryRepository(
+      bookmarkDao = database.bookmarkDao(),
+      historyDao = database.historyDao(),
+      folderDao = database.bookmarkFolderDao(),
+      readingListDao = database.readingListDao(),
+    )
+  }
+
+  val downloadsRepository: BrowserDownloadsRepository by lazy {
+    BrowserDownloadsRepository(downloadDao = database.downloadDao())
+  }
+
+  val tabPersistenceRepository: BrowserTabPersistenceRepository by lazy {
+    BrowserTabPersistenceRepository(savedTabDao = database.savedTabDao())
+  }
+
+  val sitePermissionsRepository: BrowserSitePermissionsRepository by lazy {
+    BrowserSitePermissionsRepository(dao = database.sitePermissionDao())
+  }
+
+  val downloadManager: BrowserDownloadManager by lazy {
+    BrowserDownloadManager(
+      repository = downloadsRepository,
+      sinkFactory = AndroidDownloadSinkFactory(appContext),
+      scope = applicationScope,
+    )
+  }
+
+  val articleExtractor: ArticleExtractor by lazy { ArticleExtractor() }
 
   private val androidConnectivityMonitor: AndroidConnectivityMonitor by lazy {
     AndroidConnectivityMonitor(appContext)
@@ -94,6 +236,32 @@ class VeyraAppContainer(context: Context) {
       cloudSyncGateway = cloudSyncGateway,
       observePendingCount = { uid -> localBrowserRepository.observePendingSyncCountForOwner(uid) },
     )
+  }
+
+  init {
+    applicationScope.launch {
+      preferencesStore.preferences.collect { prefs ->
+        latestPreferences = prefs
+        val engine = SearchEngineConfig.fromKey(prefs.searchEngineKey, prefs.customSearchTemplate)
+        browserSessionManager.updateSearchEngine(engine)
+        val mode =
+          TrackingProtectionMode.entries.firstOrNull { it.name == prefs.trackingProtectionMode }
+            ?: TrackingProtectionMode.STANDARD
+        geckoRuntimeProvider.applyTrackingProtection(mode)
+      }
+    }
+    applicationScope.launch {
+      sitePermissionsRepository.permissions.collect { records ->
+        storedPermissionsCache.clear()
+        records.forEach { rec ->
+          val decision =
+            PermissionDecision.entries.firstOrNull { it.name == rec.decision }
+              ?: PermissionDecision.ASK
+          storedPermissionsCache["${rec.origin.trim().lowercase()}|${rec.permissionKey}"] =
+            decision
+        }
+      }
+    }
   }
 
   fun onAppForegroundChanged(inForeground: Boolean) {

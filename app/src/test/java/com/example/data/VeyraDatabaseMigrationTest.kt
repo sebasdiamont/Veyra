@@ -78,7 +78,11 @@ class VeyraDatabaseMigrationTest {
 
     val migratedDb =
       Room.databaseBuilder(context, VeyraDatabase::class.java, dbName)
-        .addMigrations(VeyraDatabase.MIGRATION_1_2, VeyraDatabase.MIGRATION_2_3)
+        .addMigrations(
+          VeyraDatabase.MIGRATION_1_2,
+          VeyraDatabase.MIGRATION_2_3,
+          VeyraDatabase.MIGRATION_3_4,
+        )
         .allowMainThreadQueries()
         .build()
 
@@ -253,7 +257,11 @@ class VeyraDatabaseMigrationTest {
 
     val migratedDb =
       Room.databaseBuilder(context, VeyraDatabase::class.java, dbName)
-        .addMigrations(VeyraDatabase.MIGRATION_1_2, VeyraDatabase.MIGRATION_2_3)
+        .addMigrations(
+          VeyraDatabase.MIGRATION_1_2,
+          VeyraDatabase.MIGRATION_2_3,
+          VeyraDatabase.MIGRATION_3_4,
+        )
         .allowMainThreadQueries()
         .build()
 
@@ -268,6 +276,121 @@ class VeyraDatabaseMigrationTest {
       assertNull(
         migratedDb.syncCheckpointDao().getCheckpoint("uid_alpha", "bookmarks")
       )
+    } finally {
+      migratedDb.close()
+      context.deleteDatabase(dbName)
+    }
+  }
+
+  @Test
+  fun `migration 3 to 4 preserves data and creates expansion tables and columns`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dbName = "veyra_migration_3_4_test.db"
+    context.deleteDatabase(dbName)
+    val dbFile = context.getDatabasePath(dbName)
+    dbFile.parentFile?.mkdirs()
+
+    SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+      sqlite.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `bookmarks` (
+          `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+          `syncId` TEXT NOT NULL,
+          `ownerUid` TEXT,
+          `title` TEXT NOT NULL,
+          `url` TEXT NOT NULL,
+          `folder` TEXT NOT NULL,
+          `createdAtMillis` INTEGER NOT NULL,
+          `updatedAtMillis` INTEGER NOT NULL,
+          `syncState` TEXT NOT NULL,
+          `isDeleted` INTEGER NOT NULL,
+          `deletedAtMillis` INTEGER
+        )
+        """.trimIndent()
+      )
+      sqlite.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_bookmarks_ownerUid_syncId ON bookmarks(ownerUid, syncId)"
+      )
+      sqlite.execSQL(
+        "CREATE INDEX IF NOT EXISTS index_bookmarks_ownerUid_isDeleted_updatedAtMillis ON bookmarks(ownerUid, isDeleted, updatedAtMillis)"
+      )
+      sqlite.execSQL("CREATE INDEX IF NOT EXISTS index_bookmarks_syncState ON bookmarks(syncState)")
+
+      sqlite.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `history_entries` (
+          `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+          `syncId` TEXT NOT NULL,
+          `ownerUid` TEXT,
+          `title` TEXT NOT NULL,
+          `url` TEXT NOT NULL,
+          `visitedAtMillis` INTEGER NOT NULL,
+          `updatedAtMillis` INTEGER NOT NULL,
+          `syncState` TEXT NOT NULL,
+          `isDeleted` INTEGER NOT NULL,
+          `deletedAtMillis` INTEGER
+        )
+        """.trimIndent()
+      )
+      sqlite.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_history_entries_ownerUid_syncId ON history_entries(ownerUid, syncId)"
+      )
+      sqlite.execSQL(
+        "CREATE INDEX IF NOT EXISTS index_history_entries_ownerUid_isDeleted_visitedAtMillis ON history_entries(ownerUid, isDeleted, visitedAtMillis)"
+      )
+      sqlite.execSQL(
+        "CREATE INDEX IF NOT EXISTS index_history_entries_syncState ON history_entries(syncState)"
+      )
+      sqlite.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS `sync_checkpoints` (
+          `ownerUid` TEXT NOT NULL,
+          `collectionName` TEXT NOT NULL,
+          `lastServerSeconds` INTEGER NOT NULL,
+          `lastServerNanos` INTEGER NOT NULL,
+          `updatedAtMillis` INTEGER NOT NULL,
+          PRIMARY KEY(`ownerUid`, `collectionName`)
+        )
+        """.trimIndent()
+      )
+      sqlite.execSQL(
+        """
+        INSERT INTO bookmarks (syncId, ownerUid, title, url, folder, createdAtMillis, updatedAtMillis, syncState, isDeleted, deletedAtMillis)
+        VALUES ('sync-v3-b1', 'uid_alpha', 'Veyra', 'https://veyra.dev', 'General', 100, 200, 'SYNCED', 0, NULL)
+        """.trimIndent()
+      )
+      sqlite.execSQL(
+        """
+        INSERT INTO sync_checkpoints (ownerUid, collectionName, lastServerSeconds, lastServerNanos, updatedAtMillis)
+        VALUES ('uid_alpha', 'bookmarks', 50, 10, 500)
+        """.trimIndent()
+      )
+      sqlite.version = 3
+    }
+
+    val migratedDb =
+      Room.databaseBuilder(context, VeyraDatabase::class.java, dbName)
+        .addMigrations(
+          VeyraDatabase.MIGRATION_1_2,
+          VeyraDatabase.MIGRATION_2_3,
+          VeyraDatabase.MIGRATION_3_4,
+        )
+        .allowMainThreadQueries()
+        .build()
+
+    try {
+      val repo = RoomLocalBrowserRepository(migratedDb.bookmarkDao(), migratedDb.historyDao())
+      val bookmarks = repo.observeBookmarksForOwner("uid_alpha").first()
+      assertEquals(1, bookmarks.size)
+      assertEquals("sync-v3-b1", bookmarks.first().syncId)
+      assertFalse(bookmarks.first().isFavorite)
+      assertEquals(0, bookmarks.first().useCount)
+      assertEquals(50L, migratedDb.syncCheckpointDao().getCheckpoint("uid_alpha", "bookmarks")?.lastServerSeconds)
+      assertEquals(0, migratedDb.bookmarkFolderDao().observeForOwner("uid_alpha").first().size)
+      assertEquals(0, migratedDb.readingListDao().observeForOwner("uid_alpha").first().size)
+      assertEquals(0, migratedDb.downloadDao().observeAll().first().size)
+      assertEquals(0, migratedDb.savedTabDao().getAllTabs().size)
+      assertEquals(0, migratedDb.sitePermissionDao().observeAll().first().size)
     } finally {
       migratedDb.close()
       context.deleteDatabase(dbName)

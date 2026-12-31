@@ -12,7 +12,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.core.view.WindowCompat
 
 enum class VeyraThemeMode {
@@ -21,11 +23,20 @@ enum class VeyraThemeMode {
   DARK,
 }
 
+enum class VeyraAccentPalette(val label: String) {
+  PURPLE("Morado Veyra"),
+  INDIGO("Índigo"),
+  TEAL("Turquesa"),
+  ROSE("Rosa"),
+  AMBER("Ámbar"),
+}
+
 @Immutable
 data class VeyraExtendedColors(
   val glowPrimary: Color,
   val glowSecondary: Color,
   val isDark: Boolean,
+  val animationsEnabled: Boolean = true,
 )
 
 private val LocalVeyraExtendedColors =
@@ -34,6 +45,7 @@ private val LocalVeyraExtendedColors =
       glowPrimary = VeyraDarkGlowPrimary,
       glowSecondary = VeyraDarkGlowSecondary,
       isDark = true,
+      animationsEnabled = true,
     )
   }
 
@@ -103,12 +115,15 @@ object VeyraTheme {
 }
 
 /**
- * Root theme for Veyra. Intentionally uses Veyra's own curated purple palette instead of wallpaper
- * dynamic colors to preserve brand identity across devices.
+ * Root theme for Veyra. Defaults to Veyra's curated purple palette while allowing optional accent
+ * customization, UI font scaling, and animation toggling.
  */
 @Composable
 fun VeyraTheme(
   themeMode: VeyraThemeMode = VeyraThemeMode.SYSTEM,
+  accentPalette: VeyraAccentPalette = VeyraAccentPalette.PURPLE,
+  uiFontScale: Float = 1.0f,
+  animationsEnabled: Boolean = true,
   content: @Composable () -> Unit,
 ) {
   val systemDark = isSystemInDarkTheme()
@@ -119,19 +134,22 @@ fun VeyraTheme(
       VeyraThemeMode.DARK -> true
     }
 
-  val colorScheme = if (useDark) VeyraDarkColorScheme else VeyraLightColorScheme
+  val baseScheme = if (useDark) VeyraDarkColorScheme else VeyraLightColorScheme
+  val colorScheme = baseScheme.withAccent(accentPalette, useDark)
   val extendedColors =
     if (useDark) {
       VeyraExtendedColors(
-        glowPrimary = VeyraDarkGlowPrimary,
+        glowPrimary = colorScheme.primary.copy(alpha = 0.18f),
         glowSecondary = VeyraDarkGlowSecondary,
         isDark = true,
+        animationsEnabled = animationsEnabled,
       )
     } else {
       VeyraExtendedColors(
-        glowPrimary = VeyraLightGlowPrimary,
+        glowPrimary = colorScheme.primary.copy(alpha = 0.12f),
         glowSecondary = VeyraLightGlowSecondary,
         isDark = false,
+        animationsEnabled = animationsEnabled,
       )
     }
 
@@ -147,7 +165,17 @@ fun VeyraTheme(
     }
   }
 
-  CompositionLocalProvider(LocalVeyraExtendedColors provides extendedColors) {
+  val baseDensity = LocalDensity.current
+  val scaledDensity =
+    Density(
+      density = baseDensity.density,
+      fontScale = (baseDensity.fontScale * uiFontScale.coerceIn(0.85f, 1.3f)),
+    )
+
+  CompositionLocalProvider(
+    LocalVeyraExtendedColors provides extendedColors,
+    LocalDensity provides scaledDensity,
+  ) {
     MaterialTheme(
       colorScheme = colorScheme,
       typography = VeyraTypography,
@@ -156,3 +184,72 @@ fun VeyraTheme(
     )
   }
 }
+
+private fun ColorScheme.withAccent(accent: VeyraAccentPalette, dark: Boolean): ColorScheme =
+  when (accent) {
+    VeyraAccentPalette.PURPLE -> this
+    VeyraAccentPalette.INDIGO ->
+      if (dark) {
+        copy(
+          primary = Color(0xFFA6B4FF),
+          onPrimary = Color(0xFF102063),
+          primaryContainer = Color(0xFF283780),
+          onPrimaryContainer = Color(0xFFE1E6FF),
+        )
+      } else {
+        copy(
+          primary = Color(0xFF3949AB),
+          onPrimary = Color(0xFFFFFFFF),
+          primaryContainer = Color(0xFFE0E5FF),
+          onPrimaryContainer = Color(0xFF101D60),
+        )
+      }
+    VeyraAccentPalette.TEAL ->
+      if (dark) {
+        copy(
+          primary = Color(0xFF6CDAD0),
+          onPrimary = Color(0xFF003732),
+          primaryContainer = Color(0xFF005048),
+          onPrimaryContainer = Color(0xFFB4F3EC),
+        )
+      } else {
+        copy(
+          primary = Color(0xFF006A61),
+          onPrimary = Color(0xFFFFFFFF),
+          primaryContainer = Color(0xFFC2F0E9),
+          onPrimaryContainer = Color(0xFF00201D),
+        )
+      }
+    VeyraAccentPalette.ROSE ->
+      if (dark) {
+        copy(
+          primary = Color(0xFFFFAEC9),
+          onPrimary = Color(0xFF561330),
+          primaryContainer = Color(0xFF732B47),
+          onPrimaryContainer = Color(0xFFFFDCE6),
+        )
+      } else {
+        copy(
+          primary = Color(0xFFAC2F61),
+          onPrimary = Color(0xFFFFFFFF),
+          primaryContainer = Color(0xFFFFDCE6),
+          onPrimaryContainer = Color(0xFF3E001C),
+        )
+      }
+    VeyraAccentPalette.AMBER ->
+      if (dark) {
+        copy(
+          primary = Color(0xFFFFC870),
+          onPrimary = Color(0xFF472C00),
+          primaryContainer = Color(0xFF664200),
+          onPrimaryContainer = Color(0xFFFFE5B8),
+        )
+      } else {
+        copy(
+          primary = Color(0xFF8C5A00),
+          onPrimary = Color(0xFFFFFFFF),
+          primaryContainer = Color(0xFFFFE7C0),
+          onPrimaryContainer = Color(0xFF2D1A00),
+        )
+      }
+  }

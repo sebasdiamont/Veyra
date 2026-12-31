@@ -21,6 +21,7 @@ android {
 dependencies {
   api(libs.androidx.room.runtime)
   api(libs.androidx.room.ktx)
+  api(libs.androidx.datastore.preferences)
   ksp(libs.androidx.room.compiler)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)

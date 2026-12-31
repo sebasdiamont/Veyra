@@ -166,6 +166,7 @@ class UrlInputParser(
     const val ABOUT_BLANK: String = "about:blank"
 
     private val ALLOWED_WEB_SCHEMES = setOf("http", "https")
+    private val EXTERNAL_APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
     private val SCHEME_PREFIX_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
     private val HOST_WITH_PORT_REGEX = Regex("^([^/\\s?#]+):([0-9]{1,5})(?:[/?#].*)?$")
     private val WHITESPACE_REGEX = Regex("\\s")
@@ -183,6 +184,28 @@ class UrlInputParser(
       val schemeMatch = SCHEME_PREFIX_REGEX.find(trimmed) ?: return false
       val scheme = schemeMatch.groupValues[1].lowercase(Locale.ROOT)
       return scheme in ALLOWED_WEB_SCHEMES
+    }
+
+    /**
+     * Identifies safe external app schemes (`mailto:`, `tel:`, `sms:`, `geo:`, `market:`) that
+     * can be handed to Android's native app chooser while still rejecting `javascript:`, `data:`,
+     * `file:`, and `intent:`.
+     */
+    fun isExternalAppScheme(uri: String?): Boolean {
+      if (uri.isNullOrBlank()) return false
+      val trimmed = uri.trim()
+      if (CONTROL_CHAR_REGEX.containsMatchIn(trimmed)) return false
+      val schemeMatch = SCHEME_PREFIX_REGEX.find(trimmed) ?: return false
+      val scheme = schemeMatch.groupValues[1].lowercase(Locale.ROOT)
+      return scheme in EXTERNAL_APP_SCHEMES
+    }
+
+    /** Extracts a clean display domain (without `www.`) from an HTTP(S) URL. */
+    fun extractDomain(url: String?): String {
+      if (url.isNullOrBlank() || url.equals(ABOUT_BLANK, ignoreCase = true)) return ""
+      return runCatching {
+        URI(url.trim()).host?.removePrefix("www.")?.lowercase(Locale.ROOT).orEmpty()
+      }.getOrDefault("")
     }
   }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -34,22 +35,28 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -109,6 +116,11 @@ fun HomeScreen(
   openTabCount: Int = 0,
   onSubmitBrowserInput: (String) -> Boolean = { false },
   onOpenBrowser: () -> Unit = {},
+  onOpenPrivateTab: () -> Unit = {},
+  onOpenLibrary: () -> Unit = {},
+  onOpenDownloads: () -> Unit = {},
+  onOpenPrivacy: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -370,6 +382,52 @@ fun HomeScreen(
                   )
                 }
               }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              AssistChip(
+                onClick = onOpenPrivateTab,
+                label = { Text("Privado") },
+                leadingIcon = {
+                  Icon(Icons.Outlined.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_private"),
+              )
+              AssistChip(
+                onClick = onOpenLibrary,
+                label = { Text("Biblioteca") },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Bookmarks, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_library"),
+              )
+              AssistChip(
+                onClick = onOpenDownloads,
+                label = { Text("Descargas") },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_downloads"),
+              )
+              AssistChip(
+                onClick = onOpenPrivacy,
+                label = { Text("Privacidad") },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_privacy"),
+              )
+              AssistChip(
+                onClick = onOpenSettings,
+                label = { Text("Ajustes") },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("home_quick_settings"),
+              )
             }
           }
         }

@@ -12,6 +12,14 @@ enum class SyncState {
   SYNCED,
 }
 
+enum class DownloadStatus {
+  WAITING,
+  DOWNLOADING,
+  COMPLETED,
+  CANCELLED,
+  ERROR,
+}
+
 class VeyraRoomConverters {
   @TypeConverter
   fun fromSyncState(state: SyncState): String = state.name
@@ -19,6 +27,13 @@ class VeyraRoomConverters {
   @TypeConverter
   fun toSyncState(raw: String): SyncState =
     SyncState.entries.firstOrNull { it.name == raw } ?: SyncState.PENDING_UPSERT
+
+  @TypeConverter
+  fun fromDownloadStatus(status: DownloadStatus): String = status.name
+
+  @TypeConverter
+  fun toDownloadStatus(raw: String): DownloadStatus =
+    DownloadStatus.entries.firstOrNull { it.name == raw } ?: DownloadStatus.ERROR
 }
 
 @Entity(
@@ -41,6 +56,8 @@ data class BookmarkEntity(
   val syncState: SyncState = SyncState.PENDING_UPSERT,
   val isDeleted: Boolean = false,
   val deletedAtMillis: Long? = null,
+  val isFavorite: Boolean = false,
+  val useCount: Int = 0,
 ) {
   companion object {
     const val DEFAULT_FOLDER = "General"
@@ -84,3 +101,82 @@ data class SyncCheckpointEntity(
     const val COLLECTION_HISTORY = "history"
   }
 }
+
+@Entity(
+  tableName = "bookmark_folders",
+  indices = [Index(value = ["ownerUid", "name"], unique = true)],
+)
+data class BookmarkFolderEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val ownerUid: String? = null,
+  val name: String,
+  val parentFolderName: String? = null,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "reading_list",
+  indices = [Index(value = ["ownerUid", "url"], unique = true)],
+)
+data class ReadingListItemEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val ownerUid: String? = null,
+  val title: String,
+  val url: String,
+  val isRead: Boolean = false,
+  val savedAtMillis: Long = System.currentTimeMillis(),
+  val readAtMillis: Long? = null,
+)
+
+@Entity(
+  tableName = "downloads",
+  indices = [Index(value = ["createdAtMillis"])],
+)
+data class DownloadRecordEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val fileName: String,
+  val sourceUrl: String,
+  val mimeType: String? = null,
+  val contentUri: String? = null,
+  val localPath: String? = null,
+  val totalBytes: Long = -1L,
+  val downloadedBytes: Long = 0L,
+  val speedBytesPerSec: Long = 0L,
+  val status: DownloadStatus = DownloadStatus.WAITING,
+  val errorMessage: String? = null,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+  val completedAtMillis: Long? = null,
+)
+
+@Entity(tableName = "saved_tabs")
+data class SavedTabEntity(
+  @PrimaryKey val tabId: String,
+  val url: String,
+  val title: String,
+  val groupId: String? = null,
+  val sortOrder: Int = 0,
+  val isDesktopMode: Boolean = false,
+  val isActive: Boolean = false,
+  val sessionState: String? = null,
+  val updatedAtMillis: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "tab_groups")
+data class TabGroupEntity(
+  @PrimaryKey val groupId: String,
+  val name: String,
+  val colorKey: String,
+  val sortOrder: Int = 0,
+  val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+  tableName = "site_permissions",
+  primaryKeys = ["origin", "permissionKey"],
+)
+data class SitePermissionRecordEntity(
+  val origin: String,
+  val permissionKey: String,
+  val decision: String,
+  val updatedAtMillis: Long = System.currentTimeMillis(),
+)

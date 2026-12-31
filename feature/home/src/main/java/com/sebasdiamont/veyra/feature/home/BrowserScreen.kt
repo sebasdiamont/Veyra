@@ -1,10 +1,12 @@
 package com.sebasdiamont.veyra.feature.home
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,16 +31,30 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -70,12 +87,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
+import com.sebasdiamont.veyra.core.data.preferences.ReaderThemeMode
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraBrandMark
 import com.sebasdiamont.veyra.core.engine.BrowserLoadError
 import com.sebasdiamont.veyra.core.engine.BrowserSecurityStatus
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
-import com.sebasdiamont.veyra.core.engine.BrowserTabState
+import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
+import com.sebasdiamont.veyra.core.engine.TabGroupColor
+import com.sebasdiamont.veyra.core.engine.TabGroupId
 import com.sebasdiamont.veyra.core.engine.UrlInputParser
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -84,18 +104,53 @@ import org.mozilla.geckoview.GeckoView
 fun BrowserScreen(
   uiState: BrowserUiState,
   resolveGeckoSession: (BrowserTabId?) -> GeckoSession?,
+  thumbnailProvider: (BrowserTabId) -> Bitmap? = { null },
+  onStoreThumbnail: (BrowserTabId, Bitmap) -> Unit = { _, _ -> },
   onEnsureActiveTab: () -> Unit,
+  onOmniboxQueryChange: (String) -> Unit = {},
   onSubmitInput: (String) -> Boolean,
   onGoBack: () -> Unit,
   onGoForward: () -> Unit,
   onReloadOrStop: () -> Unit,
   onRetryCurrentTab: () -> Unit,
-  onNewTab: () -> Unit,
+  onNewTab: (isPrivate: Boolean, groupId: TabGroupId?) -> Unit = { _, _ -> },
+  onOpenBackgroundTab: (String) -> Unit = {},
   onSelectTab: (BrowserTabId) -> Unit,
   onCloseTab: (BrowserTabId) -> Unit,
+  onCloseOtherTabs: (BrowserTabId) -> Unit = {},
+  onCloseAllTabs: () -> Unit = {},
+  onCloseAllPrivateTabs: () -> Unit = {},
+  onRestoreClosedTab: () -> Unit = {},
+  onCreateGroup: (String, TabGroupColor) -> Unit = { _, _ -> },
+  onDeleteGroup: (TabGroupId) -> Unit = {},
+  onMoveTabToGroup: (BrowserTabId, TabGroupId?) -> Unit = { _, _ -> },
   onToggleBookmarkCurrentPage: () -> Unit,
   onOpenBookmark: (BookmarkEntity) -> Unit,
   onDeleteBookmark: (Long) -> Unit,
+  onSaveToReadingList: (String, String) -> Unit = { _, _ -> },
+  onSaveCurrentPageToReadingList: () -> Unit = {},
+  onToggleDesktopMode: () -> Unit = {},
+  onFindInPage: (String, Boolean) -> Unit = { _, _ -> },
+  onClearFindInPage: () -> Unit = {},
+  onRefreshTranslationLanguages: () -> Unit = {},
+  onTranslatePage: (String) -> Unit = {},
+  onRestoreOriginalLanguage: () -> Unit = {},
+  onToggleReaderMode: () -> Unit = {},
+  onCloseReaderMode: () -> Unit = {},
+  onUpdateReaderPrefs: (fontSizeSp: Int?, widthDp: Int?, theme: ReaderThemeMode?) -> Unit = { _, _, _ -> },
+  onClearSiteData: (BrowsingDataSelection, ClearDataRange) -> Unit = { _, _ -> },
+  onConfirmDuplicateDownload: () -> Unit = {},
+  onDismissDuplicateDownload: () -> Unit = {},
+  onDismissContextMenu: () -> Unit = {},
+  onDismissTextSelection: () -> Unit = {},
+  onAnswerPermissionPrompt: (Boolean, Boolean) -> Unit = { _, _ -> },
+  onCopyText: (String) -> Unit = {},
+  onShareText: (String) -> Unit = {},
+  onOpenExternalApp: (String) -> Unit = {},
+  onOpenLibrary: () -> Unit = {},
+  onOpenDownloads: () -> Unit = {},
+  onOpenPrivacy: () -> Unit = {},
+  onOpenSettings: () -> Unit = {},
   onNavigateHome: () -> Unit,
   onDismissInputError: () -> Unit,
   onDismissNotice: () -> Unit,
@@ -104,15 +159,21 @@ fun BrowserScreen(
   val focusManager = LocalFocusManager.current
   val activeTab = uiState.activeTab
   val activeUrl = activeTab?.url.orEmpty()
+  val isPrivate = activeTab?.isPrivate == true
 
   var isOmniboxFocused by remember { mutableStateOf(false) }
   var showTabsSheet by remember { mutableStateOf(false) }
   var showBookmarksSheet by remember { mutableStateOf(false) }
+  var showOverflowMenu by remember { mutableStateOf(false) }
+  var showSecurityDialog by remember { mutableStateOf(false) }
+  var showFindBar by remember { mutableStateOf(false) }
+  var showTranslationSheet by remember { mutableStateOf(false) }
   var addressField by remember { mutableStateOf(TextFieldValue(activeUrl)) }
+  var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
 
   LaunchedEffect(Unit) { onEnsureActiveTab() }
 
-  // Keep the omnibox synchronized with the active tab URL while the user is not editing.
+  // Keep omnibox synced with active tab URL when not editing.
   LaunchedEffect(activeTab?.id, activeUrl, isOmniboxFocused) {
     if (!isOmniboxFocused) {
       val display = if (activeUrl == UrlInputParser.ABOUT_BLANK) "" else activeUrl
@@ -120,161 +181,477 @@ fun BrowserScreen(
     }
   }
 
-  Column(
-    modifier =
-      modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-  ) {
-    // Top browser bar (status bar safe area + Home + omnibox)
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      color = MaterialTheme.colorScheme.surfaceContainerLow,
-      tonalElevation = 2.dp,
+  // Capture a real thumbnail when loading settles on a non-blank page.
+  LaunchedEffect(activeTab?.id, activeTab?.isLoading, activeTab?.progress) {
+    val tab = activeTab ?: return@LaunchedEffect
+    if (!tab.isLoading && tab.progress >= 100 && tab.error == null &&
+      tab.url.isNotBlank() && tab.url != UrlInputParser.ABOUT_BLANK
     ) {
-      Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          IconButton(
-            onClick = onNavigateHome,
-            modifier = Modifier.testTag("browser_home_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Home,
-              contentDescription = "Volver a inicio",
-              tint = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.size(22.dp),
-            )
-          }
-
-          BrowserOmnibox(
-            value = addressField,
-            onValueChange = { addressField = it },
-            securityStatus = activeTab?.security?.status ?: BrowserSecurityStatus.UNKNOWN,
-            isLoading = activeTab?.isLoading == true,
-            isFocused = isOmniboxFocused,
-            canBookmark = uiState.canBookmarkCurrentPage,
-            isBookmarked = uiState.isCurrentPageBookmarked,
-            onFocusChanged = { focused ->
-              isOmniboxFocused = focused
-              if (focused) {
-                addressField =
-                  addressField.copy(selection = TextRange(0, addressField.text.length))
-              }
-            },
-            onSubmit = {
-              if (onSubmitInput(addressField.text)) {
-                focusManager.clearFocus()
-              }
-            },
-            onClear = { addressField = TextFieldValue("") },
-            onToggleBookmark = onToggleBookmarkCurrentPage,
-            modifier = Modifier.weight(1f).testTag("browser_address_bar"),
-          )
-        }
-
-        if (activeTab?.isLoading == true) {
-          val progress = (activeTab.progress.coerceIn(0, 100)) / 100f
-          LinearProgressIndicator(
-            progress = { progress.coerceAtLeast(0.05f) },
-            modifier = Modifier.fillMaxWidth().height(2.5.dp).testTag("browser_progress_bar"),
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-          )
-        } else {
-          HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant,
-          )
-        }
-      }
-    }
-
-    // Inline error banner for rejected URLs/inputs
-    AnimatedVisibility(visible = uiState.inputErrorMessage != null, enter = fadeIn(), exit = fadeOut()) {
-      uiState.inputErrorMessage?.let { message ->
-        BrowserBanner(
-          text = message,
-          isError = true,
-          onDismiss = onDismissInputError,
-          modifier = Modifier.testTag("browser_input_error_banner"),
+      val view = geckoViewRef ?: return@LaunchedEffect
+      runCatching {
+        view.capturePixels().accept(
+          { bitmap ->
+            if (bitmap != null && !bitmap.isRecycled) {
+              val maxW = 360
+              val scaled =
+                if (bitmap.width > maxW) {
+                  val ratio = maxW.toFloat() / bitmap.width.toFloat()
+                  Bitmap.createScaledBitmap(
+                    bitmap,
+                    maxW,
+                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                  )
+                } else {
+                  bitmap
+                }
+              onStoreThumbnail(tab.id, scaled)
+            }
+          },
+          {},
         )
       }
     }
-
-    // Subtle confirmation notice (e.g., bookmark saved/removed)
-    AnimatedVisibility(visible = uiState.noticeMessage != null, enter = fadeIn(), exit = fadeOut()) {
-      uiState.noticeMessage?.let { notice ->
-        BrowserBanner(
-          text = notice,
-          isError = false,
-          onDismiss = onDismissNotice,
-          modifier = Modifier.testTag("browser_notice_banner"),
-        )
-      }
-    }
-
-    // Main viewport: real GeckoView surface + empty/error states
-    val activeSession =
-      remember(activeTab?.id, activeTab?.isSessionOpen) {
-        if (activeTab?.isSessionOpen == true) resolveGeckoSession(activeTab.id) else null
-      }
-    val showEmptyState =
-      activeTab == null || activeTab.url.isBlank() || activeTab.url == UrlInputParser.ABOUT_BLANK
-    val loadError = activeTab?.error
-
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      if (!showEmptyState && loadError == null && activeSession != null) {
-        GeckoViewSurface(
-          session = activeSession,
-          modifier = Modifier.fillMaxSize().testTag("browser_geckoview"),
-        )
-      }
-
-      if (showEmptyState && loadError == null) {
-        BrowserStartPlaceholder(
-          bookmarks = uiState.bookmarks.take(4),
-          onOpenBookmark = onOpenBookmark,
-        )
-      }
-
-      if (loadError != null) {
-        BrowserErrorView(
-          error = loadError,
-          onRetry = onRetryCurrentTab,
-          onNavigateHome = onNavigateHome,
-        )
-      }
-    }
-
-    // Bottom navigation toolbar with safe area insets
-    BrowserBottomToolbar(
-      canGoBack = activeTab?.canGoBack == true,
-      canGoForward = activeTab?.canGoForward == true,
-      isLoading = activeTab?.isLoading == true,
-      tabCount = uiState.tabCount,
-      onGoBack = onGoBack,
-      onGoForward = onGoForward,
-      onReloadOrStop = onReloadOrStop,
-      onOpenBookmarks = { showBookmarksSheet = true },
-      onOpenTabs = { showTabsSheet = true },
-    )
   }
 
+  val topBarColor =
+    if (isPrivate) Color(0xFF1E172B) else MaterialTheme.colorScheme.surfaceContainerLow
+
+  Box(modifier = modifier.fillMaxSize()) {
+    Column(
+      modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+    ) {
+      // Top bar (Home + Omnibox + Overflow Menu)
+      Surface(modifier = Modifier.fillMaxWidth(), color = topBarColor, tonalElevation = 2.dp) {
+        Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            IconButton(
+              onClick = onNavigateHome,
+              modifier = Modifier.testTag("browser_home_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Home,
+                contentDescription = "Volver a inicio",
+                tint = if (isPrivate) Color.White else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+
+            BrowserOmnibox(
+              value = addressField,
+              onValueChange = {
+                addressField = it
+                onOmniboxQueryChange(it.text)
+              },
+              securityStatus = activeTab?.security?.status ?: BrowserSecurityStatus.UNKNOWN,
+              isPrivate = isPrivate,
+              isDesktopMode = activeTab?.isDesktopMode == true,
+              isLoading = activeTab?.isLoading == true,
+              isFocused = isOmniboxFocused,
+              canBookmark = uiState.canBookmarkCurrentPage && !isPrivate,
+              isBookmarked = uiState.isCurrentPageBookmarked,
+              onSecurityClick = { showSecurityDialog = true },
+              onFocusChanged = { focused ->
+                isOmniboxFocused = focused
+                if (focused) {
+                  addressField =
+                    addressField.copy(selection = TextRange(0, addressField.text.length))
+                  onOmniboxQueryChange(addressField.text)
+                } else {
+                  onOmniboxQueryChange("")
+                }
+              },
+              onSubmit = {
+                if (onSubmitInput(addressField.text)) {
+                  focusManager.clearFocus()
+                }
+              },
+              onClear = {
+                addressField = TextFieldValue("")
+                onOmniboxQueryChange("")
+              },
+              onToggleBookmark = onToggleBookmarkCurrentPage,
+              modifier = Modifier.weight(1f).testTag("browser_address_bar"),
+            )
+
+            Box {
+              IconButton(
+                onClick = { showOverflowMenu = true },
+                modifier = Modifier.testTag("browser_overflow_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.MoreVert,
+                  contentDescription = "Más herramientas",
+                  tint = if (isPrivate) Color.White else MaterialTheme.colorScheme.onSurface,
+                )
+              }
+              DropdownMenu(
+                expanded = showOverflowMenu,
+                onDismissRequest = { showOverflowMenu = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Nueva pestaña") },
+                  leadingIcon = { Icon(Icons.Outlined.Public, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onNewTab(false, null)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Nueva pestaña privada") },
+                  leadingIcon = { Icon(Icons.Outlined.VisibilityOff, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onNewTab(true, null)
+                  },
+                )
+                if (activeUrl.startsWith("http")) {
+                  DropdownMenuItem(
+                    text = { Text("Copiar dirección") },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      onCopyText(activeUrl)
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Compartir página") },
+                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      onShareText(activeUrl)
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Guardar en lista de lectura") },
+                    leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      onSaveCurrentPageToReadingList()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Modo lector") },
+                    leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      onToggleReaderMode()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        if (activeTab?.translation?.isTranslated == true) "Idioma / Restaurar"
+                        else "Traducir página"
+                      )
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.Translate, contentDescription = null) },
+                    onClick = {
+                      showOverflowMenu = false
+                      onRefreshTranslationLanguages()
+                      showTranslationSheet = true
+                    },
+                  )
+                }
+                DropdownMenuItem(
+                  text = { Text("Buscar en la página") },
+                  leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    showFindBar = true
+                  },
+                )
+                DropdownMenuItem(
+                  text = {
+                    Text(
+                      if (activeTab?.isDesktopMode == true) "Vista móvil" else "Vista de escritorio"
+                    )
+                  },
+                  leadingIcon = { Icon(Icons.Outlined.DesktopWindows, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onToggleDesktopMode()
+                  },
+                )
+                HorizontalDivider()
+                DropdownMenuItem(
+                  text = { Text("Biblioteca e historial") },
+                  leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onOpenLibrary()
+                  },
+                )
+                DropdownMenuItem(
+                  text = {
+                    val count = uiState.activeDownloadsCount
+                    Text(if (count > 0) "Descargas ($count activas)" else "Descargas")
+                  },
+                  leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onOpenDownloads()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Privacidad y seguridad") },
+                  leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onOpenPrivacy()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Ajustes") },
+                  leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                  onClick = {
+                    showOverflowMenu = false
+                    onOpenSettings()
+                  },
+                )
+              }
+            }
+          }
+
+          if (activeTab?.isLoading == true) {
+            val progress = (activeTab.progress.coerceIn(0, 100)) / 100f
+            LinearProgressIndicator(
+              progress = { progress.coerceAtLeast(0.05f) },
+              modifier = Modifier.fillMaxWidth().height(2.5.dp).testTag("browser_progress_bar"),
+              color = if (isPrivate) Color(0xFFB395FF) else MaterialTheme.colorScheme.primary,
+              trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+            )
+          } else {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+          }
+        }
+      }
+
+      // Live omnibox autocomplete suggestions dropdown
+      AnimatedVisibility(visible = isOmniboxFocused && uiState.suggestions.isNotEmpty()) {
+        Surface(
+          modifier = Modifier.fillMaxWidth().testTag("omnibox_suggestions_list"),
+          color = MaterialTheme.colorScheme.surfaceContainerLow,
+          tonalElevation = 4.dp,
+        ) {
+          Column(modifier = Modifier.fillMaxWidth()) {
+            uiState.suggestions.forEach { sug ->
+              val icon =
+                when (sug.kind) {
+                  OmniboxSuggestionKind.BOOKMARK -> Icons.Rounded.Bookmark
+                  OmniboxSuggestionKind.HISTORY -> Icons.Outlined.History
+                  OmniboxSuggestionKind.URL -> Icons.Outlined.Public
+                  OmniboxSuggestionKind.SEARCH -> Icons.Rounded.Search
+                }
+              Row(
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable {
+                      addressField =
+                        TextFieldValue(
+                          text = sug.targetInput,
+                          selection = TextRange(sug.targetInput.length),
+                        )
+                      if (onSubmitInput(sug.targetInput)) {
+                        focusManager.clearFocus()
+                      }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Icon(
+                  icon,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    sug.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    sug.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+          }
+        }
+      }
+
+      // Find in Page bar
+      AnimatedVisibility(visible = showFindBar) {
+        FindInPageBar(
+          findState = activeTab?.findState ?: com.sebasdiamont.veyra.core.engine.FindInPageState(),
+          onQueryChange = { q -> if (q.isNotBlank()) onFindInPage(q, false) else onClearFindInPage() },
+          onFindNext = { q -> onFindInPage(q, false) },
+          onFindPrev = { q -> onFindInPage(q, true) },
+          onClose = {
+            showFindBar = false
+            onClearFindInPage()
+          },
+        )
+      }
+
+      // Translated status strip
+      AnimatedVisibility(visible = activeTab?.translation?.isTranslated == true) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Página traducida a ${activeTab?.translation?.targetLang?.uppercase().orEmpty()}",
+              style = MaterialTheme.typography.labelMedium,
+            )
+            Text(
+              text = "Original",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+              modifier =
+                Modifier.heightIn(min = 48.dp)
+                  .clickable { onRestoreOriginalLanguage() }
+                  .padding(horizontal = 10.dp, vertical = 12.dp),
+            )
+          }
+        }
+      }
+
+      // Inline error / notice banners
+      AnimatedVisibility(visible = uiState.inputErrorMessage != null, enter = fadeIn(), exit = fadeOut()) {
+        uiState.inputErrorMessage?.let { message ->
+          BrowserBanner(
+            text = message,
+            isError = true,
+            onDismiss = onDismissInputError,
+            modifier = Modifier.testTag("browser_input_error_banner"),
+          )
+        }
+      }
+      AnimatedVisibility(visible = uiState.noticeMessage != null, enter = fadeIn(), exit = fadeOut()) {
+        uiState.noticeMessage?.let { notice ->
+          BrowserBanner(
+            text = notice,
+            isError = false,
+            onDismiss = onDismissNotice,
+            modifier = Modifier.testTag("browser_notice_banner"),
+          )
+        }
+      }
+
+      // Main viewport: real GeckoView surface + empty/error states
+      val activeSession =
+        remember(activeTab?.id, activeTab?.isSessionOpen) {
+          if (activeTab?.isSessionOpen == true) resolveGeckoSession(activeTab.id) else null
+        }
+      val showEmptyState =
+        activeTab == null || activeTab.url.isBlank() || activeTab.url == UrlInputParser.ABOUT_BLANK
+      val loadError = activeTab?.error
+
+      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        if (!showEmptyState && loadError == null && activeSession != null) {
+          GeckoViewSurface(
+            session = activeSession,
+            onViewChanged = { geckoViewRef = it },
+            modifier = Modifier.fillMaxSize().testTag("browser_geckoview"),
+          )
+        }
+
+        if (showEmptyState && loadError == null) {
+          BrowserStartPlaceholder(
+            isPrivate = isPrivate,
+            bookmarks = if (isPrivate) emptyList() else uiState.bookmarks.take(4),
+            onOpenBookmark = onOpenBookmark,
+          )
+        }
+
+        if (loadError != null) {
+          BrowserErrorView(
+            error = loadError,
+            onRetry = onRetryCurrentTab,
+            onNavigateHome = onNavigateHome,
+          )
+        }
+      }
+
+      // Bottom navigation toolbar
+      BrowserBottomToolbar(
+        isPrivate = isPrivate,
+        canGoBack = activeTab?.canGoBack == true,
+        canGoForward = activeTab?.canGoForward == true,
+        isLoading = activeTab?.isLoading == true,
+        tabCount = uiState.tabCount,
+        onGoBack = onGoBack,
+        onGoForward = onGoForward,
+        onReloadOrStop = onReloadOrStop,
+        onOpenBookmarks = { showBookmarksSheet = true },
+        onOpenTabs = { showTabsSheet = true },
+      )
+    }
+
+    // Native Compose Reader Mode overlay
+    if (uiState.readerState.isOpen) {
+      ReaderModeOverlay(
+        readerState = uiState.readerState,
+        fontSizeSp = uiState.preferences.readerFontSizeSp,
+        columnWidthDp = uiState.preferences.readerWidthDp,
+        themeMode = uiState.preferences.readerTheme,
+        onFontSizeChange = { onUpdateReaderPrefs(it, null, null) },
+        onWidthChange = { onUpdateReaderPrefs(null, it, null) },
+        onThemeChange = { onUpdateReaderPrefs(null, null, it) },
+        onClose = onCloseReaderMode,
+      )
+    }
+  }
+
+  // Sheets & Dialogs
   if (showTabsSheet) {
-    TabsModalSheet(
+    BrowserTabsOverviewSheet(
       tabs = uiState.tabs,
       activeTabId = uiState.activeTabId,
+      groups = uiState.groups,
+      canRestoreClosedTab = uiState.recentlyClosedTabs.isNotEmpty(),
+      thumbnailProvider = thumbnailProvider,
       onSelectTab = { tabId ->
         onSelectTab(tabId)
         showTabsSheet = false
       },
       onCloseTab = onCloseTab,
-      onNewTab = {
-        onNewTab()
+      onCloseOtherTabs = onCloseOtherTabs,
+      onCloseAllTabs = {
+        onCloseAllTabs()
         showTabsSheet = false
       },
+      onCloseAllPrivateTabs = onCloseAllPrivateTabs,
+      onRestoreClosedTab = {
+        onRestoreClosedTab()
+        showTabsSheet = false
+      },
+      onNewTab = { priv, gid ->
+        onNewTab(priv, gid)
+        showTabsSheet = false
+      },
+      onCreateGroup = onCreateGroup,
+      onDeleteGroup = onDeleteGroup,
+      onMoveTabToGroup = onMoveTabToGroup,
       onDismiss = { showTabsSheet = false },
     )
   }
@@ -283,7 +660,7 @@ fun BrowserScreen(
     BookmarksModalSheet(
       bookmarks = uiState.bookmarks,
       isAccountScoped = uiState.activeOwnerUid != null,
-      canBookmarkCurrentPage = uiState.canBookmarkCurrentPage,
+      canBookmarkCurrentPage = uiState.canBookmarkCurrentPage && !isPrivate,
       isCurrentPageBookmarked = uiState.isCurrentPageBookmarked,
       onToggleBookmarkCurrentPage = onToggleBookmarkCurrentPage,
       onOpenBookmark = { bookmark ->
@@ -294,17 +671,82 @@ fun BrowserScreen(
       onDismiss = { showBookmarksSheet = false },
     )
   }
+
+  if (showSecurityDialog && activeTab != null) {
+    SecurityDetailsDialog(
+      url = activeTab.url,
+      security = activeTab.security,
+      blockedTrackersCount = activeTab.blockedTrackersCount,
+      isPrivate = isPrivate,
+      onClearSiteData = {
+        onClearSiteData(
+          BrowsingDataSelection(history = false, cookies = true, cache = true, siteData = true),
+          ClearDataRange.ALL_TIME,
+        )
+      },
+      onDismiss = { showSecurityDialog = false },
+    )
+  }
+
+  if (showTranslationSheet && activeTab != null) {
+    TranslationSheet(
+      translationState = activeTab.translation,
+      availableLanguages = uiState.translationLanguages,
+      defaultTargetLang = uiState.preferences.translationTargetLang,
+      onTranslate = onTranslatePage,
+      onRestoreOriginal = onRestoreOriginalLanguage,
+      onDismiss = { showTranslationSheet = false },
+    )
+  }
+
+  uiState.contextMenuState?.let { ctx ->
+    PageContextMenuSheet(
+      target = ctx.target,
+      onOpenInNewTab = { uri -> onNewTab(isPrivate, null).also { onSubmitInput(uri) } },
+      onOpenInBackgroundTab = onOpenBackgroundTab,
+      onOpenExternalApp = onOpenExternalApp,
+      onCopyText = onCopyText,
+      onShareText = onShareText,
+      onSearchTerm = { term -> onSubmitInput(term) },
+      onSaveToReadingList = onSaveToReadingList,
+      onDismiss = onDismissContextMenu,
+    )
+  }
+
+  uiState.textSelectionState?.let { sel ->
+    TextSelectionSheet(
+      target = sel.target,
+      onCopy = onCopyText,
+      onShare = onShareText,
+      onSearch = { term -> onSubmitInput(term) },
+      onDismiss = onDismissTextSelection,
+    )
+  }
+
+  uiState.pendingPermissionPrompt?.let { prompt ->
+    PermissionPromptDialog(
+      prompt = prompt,
+      onDecision = onAnswerPermissionPrompt,
+    )
+  }
+
+  uiState.duplicateDownloadPrompt?.let { prompt ->
+    DuplicateDownloadDialog(
+      prompt = prompt,
+      onConfirm = onConfirmDuplicateDownload,
+      onDismiss = onDismissDuplicateDownload,
+    )
+  }
 }
 
 /**
  * Hosts Mozilla's real [GeckoView] inside Jetpack Compose via [AndroidView].
- *
- * Calls [GeckoView.releaseSession] when switching sessions or leaving composition, without closing
- * the [GeckoSession] itself so tabs stay alive across navigation and tab switches.
+ * Calls [GeckoView.releaseSession] on dispose without closing the underlying [GeckoSession].
  */
 @Composable
 private fun GeckoViewSurface(
   session: GeckoSession,
+  onViewChanged: (GeckoView?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var viewRef by remember { mutableStateOf<GeckoView?>(null) }
@@ -313,6 +755,7 @@ private fun GeckoViewSurface(
     onDispose {
       viewRef?.releaseSession()
       viewRef = null
+      onViewChanged(null)
     }
   }
 
@@ -320,15 +763,15 @@ private fun GeckoViewSurface(
     factory = { context ->
       GeckoView(context).also { view ->
         viewRef = view
+        onViewChanged(view)
         view.setSession(session)
       }
     },
     update = { view ->
       viewRef = view
+      onViewChanged(view)
       if (view.session !== session) {
-        if (view.session != null) {
-          view.releaseSession()
-        }
+        if (view.session != null) view.releaseSession()
         view.setSession(session)
       }
     },
@@ -341,76 +784,75 @@ private fun BrowserOmnibox(
   value: TextFieldValue,
   onValueChange: (TextFieldValue) -> Unit,
   securityStatus: BrowserSecurityStatus,
+  isPrivate: Boolean,
+  isDesktopMode: Boolean,
   isLoading: Boolean,
   isFocused: Boolean,
   canBookmark: Boolean,
   isBookmarked: Boolean,
+  onSecurityClick: () -> Unit,
   onFocusChanged: (Boolean) -> Unit,
   onSubmit: () -> Unit,
   onClear: () -> Unit,
   onToggleBookmark: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val containerColor =
+    if (isPrivate) Color(0xFF2B213E) else MaterialTheme.colorScheme.surfaceContainerHigh
+  val contentTint = if (isPrivate) Color.White else MaterialTheme.colorScheme.onSurface
+  val mutedTint = if (isPrivate) Color(0xFFC5B4E8) else MaterialTheme.colorScheme.onSurfaceVariant
+
   Surface(
     modifier = modifier.heightIn(min = 48.dp),
     shape = CircleShape,
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    color = containerColor,
     border =
       BorderStroke(
         width = if (isFocused) 1.5.dp else 0.75.dp,
         color =
-          if (isFocused) {
-            MaterialTheme.colorScheme.primary
-          } else {
-            MaterialTheme.colorScheme.outlineVariant
+          when {
+            isFocused && isPrivate -> Color(0xFFB395FF)
+            isFocused -> MaterialTheme.colorScheme.primary
+            isPrivate -> Color(0xFF5D4B82)
+            else -> MaterialTheme.colorScheme.outlineVariant
           },
       ),
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+      modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-      if (isLoading) {
-        CircularProgressIndicator(
-          strokeWidth = 2.dp,
-          color = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(16.dp).testTag("browser_loading_indicator"),
-        )
-      } else {
-        val (icon, tint, description) =
-          when (securityStatus) {
-            BrowserSecurityStatus.SECURE ->
-              Triple(Icons.Rounded.Lock, MaterialTheme.colorScheme.tertiary, "Conexión segura")
-            BrowserSecurityStatus.MIXED_CONTENT,
-            BrowserSecurityStatus.SECURITY_EXCEPTION ->
-              Triple(
-                Icons.Outlined.WarningAmber,
-                MaterialTheme.colorScheme.error,
-                "Advertencia de seguridad",
-              )
-            BrowserSecurityStatus.INSECURE,
-            BrowserSecurityStatus.UNKNOWN ->
-              Triple(
-                Icons.Outlined.Public,
-                MaterialTheme.colorScheme.onSurfaceVariant,
-                "Dirección web",
-              )
-          }
-        Icon(
-          imageVector = icon,
-          contentDescription = description,
-          tint = tint,
-          modifier = Modifier.size(18.dp).testTag("browser_security_icon"),
-        )
+      IconButton(onClick = onSecurityClick, modifier = Modifier.testTag("browser_security_icon")) {
+        if (isLoading) {
+          CircularProgressIndicator(
+            strokeWidth = 2.dp,
+            color = if (isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp).testTag("browser_loading_indicator"),
+          )
+        } else {
+          val (icon, tint, description) =
+            when {
+              isPrivate ->
+                Triple(Icons.Outlined.VisibilityOff, Color(0xFFCBB6FF), "Navegación privada")
+              securityStatus == BrowserSecurityStatus.SECURE ->
+                Triple(Icons.Rounded.Lock, MaterialTheme.colorScheme.tertiary, "Conexión segura")
+              securityStatus == BrowserSecurityStatus.MIXED_CONTENT ||
+                securityStatus == BrowserSecurityStatus.SECURITY_EXCEPTION ->
+                Triple(Icons.Outlined.WarningAmber, MaterialTheme.colorScheme.error, "Advertencia de seguridad")
+              else ->
+                Triple(Icons.Outlined.Public, mutedTint, "Información del sitio")
+            }
+          Icon(imageVector = icon, contentDescription = description, tint = tint, modifier = Modifier.size(18.dp))
+        }
       }
 
       Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
         if (value.text.isEmpty()) {
           Text(
-            text = "Buscar o escribir dirección",
+            text = if (isPrivate) "Búsqueda privada" else "Buscar o escribir dirección",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = mutedTint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -419,16 +861,9 @@ private fun BrowserOmnibox(
           value = value,
           onValueChange = onValueChange,
           singleLine = true,
-          textStyle =
-            MaterialTheme.typography.bodyMedium.copy(
-              color = MaterialTheme.colorScheme.onSurface,
-            ),
-          cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-          keyboardOptions =
-            KeyboardOptions(
-              keyboardType = KeyboardType.Uri,
-              imeAction = ImeAction.Go,
-            ),
+          textStyle = MaterialTheme.typography.bodyMedium.copy(color = contentTint),
+          cursorBrush = SolidColor(if (isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
           keyboardActions = KeyboardActions(onGo = { onSubmit() }),
           modifier =
             Modifier.fillMaxWidth()
@@ -437,36 +872,27 @@ private fun BrowserOmnibox(
         )
       }
 
+      if (isDesktopMode && !isFocused) {
+        Icon(
+          Icons.Outlined.DesktopWindows,
+          contentDescription = "Modo escritorio activo",
+          tint = mutedTint,
+          modifier = Modifier.size(16.dp).padding(end = 2.dp),
+        )
+      }
+
       when {
         isFocused && value.text.isNotEmpty() -> {
-          IconButton(
-            onClick = onClear,
-            modifier = Modifier.testTag("browser_clear_input_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = "Limpiar dirección",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(18.dp),
-            )
+          IconButton(onClick = onClear, modifier = Modifier.testTag("browser_clear_input_button")) {
+            Icon(Icons.Rounded.Close, contentDescription = "Limpiar dirección", tint = mutedTint, modifier = Modifier.size(18.dp))
           }
         }
         canBookmark -> {
-          IconButton(
-            onClick = onToggleBookmark,
-            modifier = Modifier.testTag("browser_bookmark_toggle_button"),
-          ) {
+          IconButton(onClick = onToggleBookmark, modifier = Modifier.testTag("browser_bookmark_toggle_button")) {
             Icon(
-              imageVector =
-                if (isBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-              contentDescription =
-                if (isBookmarked) "Quitar de marcadores" else "Guardar en marcadores",
-              tint =
-                if (isBookmarked) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurfaceVariant
-                },
+              imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+              contentDescription = if (isBookmarked) "Quitar de marcadores" else "Guardar en marcadores",
+              tint = if (isBookmarked) MaterialTheme.colorScheme.primary else mutedTint,
               modifier = Modifier.size(20.dp),
             )
           }
@@ -479,6 +905,7 @@ private fun BrowserOmnibox(
 
 @Composable
 private fun BrowserBottomToolbar(
+  isPrivate: Boolean,
   canGoBack: Boolean,
   canGoForward: Boolean,
   isLoading: Boolean,
@@ -489,83 +916,46 @@ private fun BrowserBottomToolbar(
   onOpenBookmarks: () -> Unit,
   onOpenTabs: () -> Unit,
 ) {
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    tonalElevation = 2.dp,
-  ) {
+  val bg = if (isPrivate) Color(0xFF1E172B) else MaterialTheme.colorScheme.surfaceContainerLow
+  val fg = if (isPrivate) Color.White else MaterialTheme.colorScheme.onSurface
+  Surface(modifier = Modifier.fillMaxWidth(), color = bg, tonalElevation = 2.dp) {
     Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-      HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
-      )
+      HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        IconButton(
-          onClick = onGoBack,
-          enabled = canGoBack,
-          modifier = Modifier.testTag("browser_back_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Atrás",
-            modifier = Modifier.size(22.dp),
-          )
+        IconButton(onClick = onGoBack, enabled = canGoBack, modifier = Modifier.testTag("browser_back_button")) {
+          Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Atrás", tint = fg.copy(alpha = if (canGoBack) 1f else 0.38f), modifier = Modifier.size(22.dp))
         }
-
-        IconButton(
-          onClick = onGoForward,
-          enabled = canGoForward,
-          modifier = Modifier.testTag("browser_forward_button"),
-        ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-            contentDescription = "Adelante",
-            modifier = Modifier.size(22.dp),
-          )
+        IconButton(onClick = onGoForward, enabled = canGoForward, modifier = Modifier.testTag("browser_forward_button")) {
+          Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Adelante", tint = fg.copy(alpha = if (canGoForward) 1f else 0.38f), modifier = Modifier.size(22.dp))
         }
-
-        IconButton(
-          onClick = onReloadOrStop,
-          modifier = Modifier.testTag("browser_reload_stop_button"),
-        ) {
+        IconButton(onClick = onReloadOrStop, modifier = Modifier.testTag("browser_reload_stop_button")) {
           Icon(
             imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
             contentDescription = if (isLoading) "Detener carga" else "Recargar página",
+            tint = fg,
             modifier = Modifier.size(22.dp),
           )
         }
-
-        IconButton(
-          onClick = onOpenBookmarks,
-          modifier = Modifier.testTag("browser_bookmarks_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.Bookmarks,
-            contentDescription = "Marcadores",
-            modifier = Modifier.size(22.dp),
-          )
+        IconButton(onClick = onOpenBookmarks, modifier = Modifier.testTag("browser_bookmarks_button")) {
+          Icon(Icons.Outlined.Bookmarks, contentDescription = "Marcadores", tint = fg, modifier = Modifier.size(22.dp))
         }
-
-        IconButton(
-          onClick = onOpenTabs,
-          modifier = Modifier.testTag("browser_tabs_button"),
-        ) {
+        IconButton(onClick = onOpenTabs, modifier = Modifier.testTag("browser_tabs_button")) {
           Surface(
             modifier = Modifier.size(24.dp),
             shape = RoundedCornerShape(7.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+            color = if (isPrivate) Color(0xFF3E2F63) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+            border = BorderStroke(1.5.dp, if (isPrivate) Color(0xFFCBB6FF) else MaterialTheme.colorScheme.primary),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Text(
                 text = tabCount.coerceAtMost(99).toString(),
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = if (isPrivate) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
               )
             }
           }
@@ -585,40 +975,17 @@ private fun BrowserBanner(
   Surface(
     modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
     shape = RoundedCornerShape(12.dp),
-    color =
-      if (isError) {
-        MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-      } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-      },
-    border =
-      BorderStroke(
-        width = 0.75.dp,
-        color =
-          if (isError) {
-            MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-          } else {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-          },
-      ),
+    color = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+    border = BorderStroke(0.75.dp, if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.weight(1f),
-      )
+      Text(text = text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
       IconButton(onClick = onDismiss) {
-        Icon(
-          imageVector = Icons.Rounded.Close,
-          contentDescription = "Cerrar aviso",
-          modifier = Modifier.size(18.dp),
-        )
+        Icon(Icons.Rounded.Close, contentDescription = "Cerrar aviso", modifier = Modifier.size(18.dp))
       }
     }
   }
@@ -626,67 +993,60 @@ private fun BrowserBanner(
 
 @Composable
 private fun BrowserStartPlaceholder(
+  isPrivate: Boolean,
   bookmarks: List<BookmarkEntity>,
   onOpenBookmark: (BookmarkEntity) -> Unit,
 ) {
-  VeyraAmbientBackground {
-    Box(
-      modifier = Modifier.fillMaxSize().padding(24.dp),
-      contentAlignment = Alignment.Center,
-    ) {
+  val content = @Composable {
+    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
       Column(
         modifier = Modifier.widthIn(max = 420.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        VeyraBrandMark(contentDescription = "Veyra", size = 56.dp)
-        Text(
-          text = "Lista para navegar",
-          style = MaterialTheme.typography.headlineSmall,
-          color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-          text = "Escribe una dirección web o una búsqueda en la barra superior.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center,
-        )
-
-        if (bookmarks.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(6.dp))
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              text = "MARCADORES RECIENTES",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.align(Alignment.Start).padding(start = 4.dp),
-            )
-            bookmarks.forEach { bookmark ->
-              Surface(
-                onClick = { onOpenBookmark(bookmark) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+        if (isPrivate) {
+          Icon(Icons.Outlined.VisibilityOff, contentDescription = "Modo privado", tint = Color(0xFFCBB6FF), modifier = Modifier.size(56.dp))
+          Text("Navegación privada", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+          Text(
+            "Veyra no guardará tu historial, cookies ni estado de sesión al cerrar estas pestañas.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFFC5B4E8),
+            textAlign = TextAlign.Center,
+          )
+        } else {
+          VeyraBrandMark(contentDescription = "Veyra", size = 56.dp)
+          Text("Lista para navegar", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
+          Text(
+            "Escribe una dirección web o una búsqueda en la barra superior.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+          if (bookmarks.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                "MARCADORES RECIENTES",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.Start).padding(start = 4.dp),
+              )
+              bookmarks.forEach { bookmark ->
+                Surface(
+                  onClick = { onOpenBookmark(bookmark) },
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                  shape = RoundedCornerShape(14.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainerLow,
+                  border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Bookmark,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Text(
-                    text = bookmark.title.ifBlank { bookmark.url },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  ) {
+                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text(bookmark.title.ifBlank { bookmark.url }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
                 }
               }
             }
@@ -694,6 +1054,12 @@ private fun BrowserStartPlaceholder(
         }
       }
     }
+  }
+
+  if (isPrivate) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF14101E))) { content() }
+  } else {
+    VeyraAmbientBackground { content() }
   }
 }
 
@@ -704,57 +1070,22 @@ private fun BrowserErrorView(
   onNavigateHome: () -> Unit,
 ) {
   VeyraAmbientBackground {
-    Box(
-      modifier = Modifier.fillMaxSize().padding(24.dp),
-      contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
       Column(
         modifier = Modifier.widthIn(max = 420.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Icon(
-          imageVector = Icons.Outlined.ErrorOutline,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.error,
-          modifier = Modifier.size(44.dp),
-        )
-        Text(
-          text = "No se pudo cargar la página",
-          style = MaterialTheme.typography.headlineSmall,
-          color = MaterialTheme.colorScheme.onBackground,
-          textAlign = TextAlign.Center,
-        )
-        Text(
-          text = error.message,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center,
-        )
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(44.dp))
+        Text("No se pudo cargar la página", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Text(error.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         error.uri?.takeIf { it.isNotBlank() }?.let { uri ->
-          Text(
-            text = uri,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-          )
+          Text(uri, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
         Spacer(modifier = Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-          OutlinedButton(
-            onClick = onNavigateHome,
-            modifier = Modifier.heightIn(min = 48.dp),
-          ) {
-            Text(text = "Inicio")
-          }
-          Button(
-            onClick = onRetry,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("browser_retry_button"),
-          ) {
-            Text(text = "Reintentar")
-          }
+          OutlinedButton(onClick = onNavigateHome, modifier = Modifier.heightIn(min = 48.dp)) { Text("Inicio") }
+          Button(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp).testTag("browser_retry_button")) { Text("Reintentar") }
         }
       }
     }

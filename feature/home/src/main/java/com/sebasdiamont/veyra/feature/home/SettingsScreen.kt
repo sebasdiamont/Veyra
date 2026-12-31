@@ -1,0 +1,319 @@
+package com.sebasdiamont.veyra.feature.home
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
+import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
+import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
+import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
+import com.sebasdiamont.veyra.core.engine.SearchEngineConfig
+import com.sebasdiamont.veyra.core.engine.TranslationLanguageOption
+
+@Composable
+fun SettingsScreen(
+  preferences: BrowserPreferences,
+  translationLanguages: List<TranslationLanguageOption>,
+  onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit,
+  onOpenPrivacy: () -> Unit,
+  onNavigateBack: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var customSearchDraft by remember(preferences.customSearchTemplate) {
+    mutableStateOf(preferences.customSearchTemplate)
+  }
+  var homePageDraft by remember(preferences.homePageUrl) {
+    mutableStateOf(preferences.homePageUrl)
+  }
+
+  VeyraAmbientBackground(modifier = modifier) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+      Column(
+        modifier =
+          Modifier.fillMaxSize()
+            .widthIn(max = 720.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          IconButton(onClick = onNavigateBack, modifier = Modifier.testTag("settings_back_button")) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
+          }
+          Text("Ajustes", style = MaterialTheme.typography.titleLarge)
+        }
+
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          // Search engine
+          SettingsSectionCard("Motor de búsqueda") {
+            val engineOptions =
+              listOf(
+                "DUCK_DUCK_GO" to "DuckDuckGo",
+                "GOOGLE" to "Google",
+                "BING" to "Bing",
+                "ECOSIA" to "Ecosia",
+                "CUSTOM" to "Personalizado",
+              )
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              engineOptions.forEach { (key, label) ->
+                FilterChip(
+                  selected = preferences.searchEngineKey == key,
+                  onClick = { onUpdatePreferences { it.copy(searchEngineKey = key) } },
+                  label = { Text(label) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("engine_chip_$key"),
+                )
+              }
+            }
+            if (preferences.searchEngineKey == "CUSTOM") {
+              OutlinedTextField(
+                value = customSearchDraft,
+                onValueChange = {
+                  customSearchDraft = it
+                  if (it.contains(SearchEngineConfig.QUERY_PLACEHOLDER) &&
+                    (it.startsWith("https://") || it.startsWith("http://"))
+                  ) {
+                    onUpdatePreferences { prefs -> prefs.copy(customSearchTemplate = it.trim()) }
+                  }
+                },
+                label = { Text("Plantilla URL (usa {query})") },
+                placeholder = { Text("https://ejemplo.com/search?q={query}") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
+
+          // Navigation & Startup
+          SettingsSectionCard("Inicio y navegación") {
+            OutlinedTextField(
+              value = homePageDraft,
+              onValueChange = {
+                homePageDraft = it
+                onUpdatePreferences { prefs -> prefs.copy(homePageUrl = it.trim()) }
+              },
+              label = { Text("Página de inicio (opcional)") },
+              placeholder = { Text("https://...") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Al iniciar Veyra", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              StartupBehavior.entries.forEach { behavior ->
+                FilterChip(
+                  selected = preferences.startupBehavior == behavior,
+                  onClick = {
+                    onUpdatePreferences {
+                      it.copy(
+                        startupBehavior = behavior,
+                        restoreTabsOnStart = behavior == StartupBehavior.RESTORE_SESSION,
+                      )
+                    }
+                  },
+                  label = { Text(behavior.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+            Text("Enlaces externos", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              LinkOpenBehavior.entries.forEach { mode ->
+                FilterChip(
+                  selected = preferences.linkOpenBehavior == mode,
+                  onClick = { onUpdatePreferences { it.copy(linkOpenBehavior = mode) } },
+                  label = { Text(mode.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+            HorizontalDivider()
+            SettingsSwitchRow("Sugerencias de búsqueda", preferences.searchSuggestionsEnabled) { v ->
+              onUpdatePreferences { it.copy(searchSuggestionsEnabled = v) }
+            }
+            SettingsSwitchRow("Sugerencias del historial", preferences.historySuggestionsEnabled) { v ->
+              onUpdatePreferences { it.copy(historySuggestionsEnabled = v) }
+            }
+            SettingsSwitchRow("Abrir enlaces externos en Veyra", preferences.openExternalLinksInVeyra) { v ->
+              onUpdatePreferences { it.copy(openExternalLinksInVeyra = v) }
+            }
+            SettingsSwitchRow("Avisar descargas duplicadas", preferences.warnDuplicateDownloads) { v ->
+              onUpdatePreferences { it.copy(warnDuplicateDownloads = v) }
+            }
+          }
+
+          // Translation default
+          SettingsSectionCard("Idioma de traducción predeterminado") {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              translationLanguages.take(10).forEach { lang ->
+                FilterChip(
+                  selected = preferences.translationTargetLang == lang.code,
+                  onClick = { onUpdatePreferences { it.copy(translationTargetLang = lang.code) } },
+                  label = { Text(lang.displayName) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+          }
+
+          // Appearance
+          SettingsSectionCard("Apariencia") {
+            Text("Tema", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(
+                VeyraThemeMode.SYSTEM to "Sistema",
+                VeyraThemeMode.LIGHT to "Claro",
+                VeyraThemeMode.DARK to "Oscuro",
+              ).forEach { (mode, label) ->
+                FilterChip(
+                  selected = preferences.themeModeKey == mode.name,
+                  onClick = { onUpdatePreferences { it.copy(themeModeKey = mode.name) } },
+                  label = { Text(label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+
+            Text("Color de acento", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VeyraAccentPalette.entries.forEach { palette ->
+                FilterChip(
+                  selected = preferences.accentColorKey == palette.name,
+                  onClick = { onUpdatePreferences { it.copy(accentColorKey = palette.name) } },
+                  label = { Text(palette.label) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("accent_chip_${palette.name}"),
+                )
+              }
+            }
+
+            HorizontalDivider()
+            SettingsSwitchRow("Animaciones de interfaz", preferences.animationsEnabled) { v ->
+              onUpdatePreferences { it.copy(animationsEnabled = v) }
+            }
+
+            Column {
+              Text(
+                text = "Tamaño del texto de la interfaz: ${(preferences.uiFontScale * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyMedium,
+              )
+              Slider(
+                value = preferences.uiFontScale,
+                onValueChange = { scale -> onUpdatePreferences { it.copy(uiFontScale = scale) } },
+                valueRange = 0.85f..1.25f,
+                steps = 7,
+              )
+            }
+          }
+
+          // Privacy shortcut
+          OutlinedButton(
+            onClick = onOpenPrivacy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_open_privacy_button"),
+          ) {
+            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Abrir Privacidad y seguridad")
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingsSectionCard(
+  title: String,
+  content: @Composable () -> Unit,
+) {
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(title, style = MaterialTheme.typography.titleMedium)
+      content()
+    }
+  }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+  label: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    Switch(checked = checked, onCheckedChange = onCheckedChange)
+  }
+}

@@ -1,43 +1,85 @@
 package com.sebasdiamont.veyra.core.engine
 
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate
+import org.mozilla.geckoview.GeckoSession.ContentDelegate.ContextElement
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.MediaCallback
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.MediaSource
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate.SecurityInformation
+import org.mozilla.geckoview.GeckoSession.PromptDelegate
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.PopupPrompt
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
+import org.mozilla.geckoview.GeckoSession.SelectionActionDelegate
+import org.mozilla.geckoview.GeckoSession.SessionState
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.TranslationsController
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
 
 /**
  * Manages a single real Mozilla [GeckoSession] bound to the shared [GeckoRuntimeProvider].
  *
- * Compatible with `org.mozilla.geckoview:geckoview:162.0.20261214154921`. Never uses Android
- * WebView. Delegates are cleared on close/termination to avoid retaining references.
+ * Supports private browsing, desktop/mobile user agent + viewport switching, X.509 certificate
+ * inspection, find-in-page (`SessionFinder`), on-device translations (`TranslationsController`),
+ * tracking-block counters, popup blocking, site permissions, external downloads, context menus,
+ * text selection actions, and serializable `SessionState` capture.
  */
 class GeckoTabSessionController(
   override val id: BrowserTabId,
   private val runtimeProvider: GeckoRuntimeProvider,
   initialUrl: String = "",
   createdAtMillis: Long = System.currentTimeMillis(),
-  private val sessionSettings: GeckoSessionSettings = GeckoSessionSettings(),
+  private val isPrivate: Boolean = false,
+  initialDesktopMode: Boolean = false,
+  initialGroupId: TabGroupId? = null,
+  private val sessionCallbacks: BrowserSessionCallbacks = object : BrowserSessionCallbacks {},
   private val onStateChanged: (BrowserTabState) -> Unit = {},
-  private val onNewTabRequested: ((String) -> GeckoSession?)? = null,
+  private val onNewTabRequested: ((String, Boolean) -> GeckoSession?)? = null,
   private val onCloseRequested: ((BrowserTabId) -> Unit)? = null,
 ) : TabSessionHandle {
+
+  private val sessionSettings: GeckoSessionSettings =
+    GeckoSessionSettings.Builder()
+      .usePrivateMode(isPrivate)
+      .useTrackingProtection(sessionCallbacks.isTrackingProtectionEnabled())
+      .userAgentMode(
+        if (initialDesktopMode) {
+          GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+          GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+      )
+      .viewportMode(
+        if (initialDesktopMode) {
+          GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+          GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+      )
+      .build()
 
   private val _state =
     MutableStateFlow(
       BrowserTabState(
         id = id,
         url = initialUrl.trim(),
+        isPrivate = isPrivate,
+        isDesktopMode = initialDesktopMode,
+        groupId = initialGroupId,
         createdAtMillis = createdAtMillis,
         lastActiveAtMillis = createdAtMillis,
       )
@@ -45,7 +87,9 @@ class GeckoTabSessionController(
   override val state: StateFlow<BrowserTabState> = _state.asStateFlow()
 
   private var session: GeckoSession? = null
+  private var sessionTranslation: TranslationsController.SessionTranslation? = null
   private var closed: Boolean = false
+  private var pendingSerializedState: String? = null
 
   private val navigationDelegate =
     object : NavigationDelegate {
@@ -58,6 +102,7 @@ class GeckoTabSessionController(
         if (closed) return
         val nextUrl = url?.trim().orEmpty()
         updateState { current ->
+          val changed = nextUrl.isNotEmpty() && nextUrl != current.url
           val shouldClearError =
             current.error != null &&
               nextUrl.isNotEmpty() &&
@@ -66,6 +111,14 @@ class GeckoTabSessionController(
           current.copy(
             url = nextUrl.ifEmpty { current.url },
             error = if (shouldClearError) null else current.error,
+            blockedTrackersCount = if (changed) 0 else current.blockedTrackersCount,
+            isReaderModeActive = if (changed) false else current.isReaderModeActive,
+            translation =
+              if (changed) {
+                PageTranslationState(targetLang = current.translation.targetLang)
+              } else {
+                current.translation
+              },
           )
         }
       }
@@ -85,21 +138,26 @@ class GeckoTabSessionController(
         request: LoadRequest,
       ): GeckoResult<AllowOrDeny> {
         if (closed) return GeckoResult.deny()
-        return if (UrlInputParser.isAllowedNavigationUri(request.uri)) {
-          GeckoResult.allow()
-        } else {
-          updateState {
-            it.copy(
-              isLoading = false,
-              error =
-                BrowserLoadError(
-                  category = BrowserErrorCategory.URI,
-                  uri = request.uri,
-                  message = "Navegación bloqueada: esquema no admitido por seguridad.",
-                ),
-            )
+        return when {
+          UrlInputParser.isAllowedNavigationUri(request.uri) -> GeckoResult.allow()
+          UrlInputParser.isExternalAppScheme(request.uri) -> {
+            sessionCallbacks.onExternalAppUriRequested(request.uri)
+            GeckoResult.deny()
           }
-          GeckoResult.deny()
+          else -> {
+            updateState {
+              it.copy(
+                isLoading = false,
+                error =
+                  BrowserLoadError(
+                    category = BrowserErrorCategory.URI,
+                    uri = request.uri,
+                    message = "Navegación bloqueada: esquema no admitido por seguridad.",
+                  ),
+              )
+            }
+            GeckoResult.deny()
+          }
         }
       }
 
@@ -108,7 +166,7 @@ class GeckoTabSessionController(
         uri: String,
       ): GeckoResult<GeckoSession>? {
         if (closed || !UrlInputParser.isAllowedNavigationUri(uri)) return null
-        val created = onNewTabRequested?.invoke(uri) ?: return null
+        val created = onNewTabRequested?.invoke(uri, isPrivate) ?: return null
         return GeckoResult.fromValue(created)
       }
 
@@ -120,12 +178,8 @@ class GeckoTabSessionController(
         if (closed) return null
         val mapped = error.toBrowserLoadError(uri)
         updateState {
-          it.copy(
-            isLoading = false,
-            error = mapped,
-          )
+          it.copy(isLoading = false, error = mapped)
         }
-        // Return null so the UI layer can display a native Veyra error screen.
         return null
       }
     }
@@ -166,6 +220,15 @@ class GeckoTabSessionController(
         if (closed) return
         updateState { it.copy(security = securityInfo.toBrowserSecurityState()) }
       }
+
+      override fun onSessionStateChange(
+        session: GeckoSession,
+        sessionState: SessionState,
+      ) {
+        if (closed || isPrivate) return
+        val serialized = sessionState.toString()
+        updateState { it.copy(serializedSessionState = serialized) }
+      }
     }
 
   private val contentDelegate =
@@ -180,16 +243,205 @@ class GeckoTabSessionController(
         onCloseRequested?.invoke(id)
       }
 
-      override fun onCrash(session: GeckoSession) {
-        handleSessionTerminated(
-          message = "El proceso de esta pestaña dejó de responder.",
+      override fun onContextMenu(
+        session: GeckoSession,
+        screenX: Int,
+        screenY: Int,
+        element: ContextElement,
+      ) {
+        if (closed) return
+        val target =
+          PageContextMenuTarget(
+            linkUri = element.linkUri?.takeIf { it.isNotBlank() },
+            linkText = element.linkText?.takeIf { it.isNotBlank() },
+            srcUri = element.srcUri?.takeIf { it.isNotBlank() },
+            altText = element.altText?.takeIf { it.isNotBlank() },
+            isImage = element.type == ContextElement.TYPE_IMAGE,
+            isVideo = element.type == ContextElement.TYPE_VIDEO,
+            isAudio = element.type == ContextElement.TYPE_AUDIO,
+          )
+        if (target.linkUri != null || target.srcUri != null) {
+          sessionCallbacks.onContextMenuRequested(id, target)
+        }
+      }
+
+      override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+        if (closed) return
+        if (!UrlInputParser.isAllowedNavigationUri(response.uri)) {
+          runCatching { response.body?.close() }
+          return
+        }
+        val headers = response.headers.entries.associate { (k, v) -> k.lowercase() to v }
+        val disposition = headers["content-disposition"]
+        val mimeType = headers["content-type"]?.substringBefore(';')?.trim()
+        val contentLength = headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
+        val suggestedName = extractFileName(response.uri, disposition, mimeType)
+        sessionCallbacks.onDownloadRequested(
+          IncomingDownload(
+            uri = response.uri,
+            suggestedFileName = suggestedName,
+            mimeType = mimeType,
+            contentLengthBytes = contentLength,
+            statusCode = response.statusCode,
+            inputStream = response.body,
+          )
         )
       }
 
+      override fun onCrash(session: GeckoSession) {
+        handleSessionTerminated(message = "El proceso de esta pestaña dejó de responder.")
+      }
+
       override fun onKill(session: GeckoSession) {
-        handleSessionTerminated(
-          message = "El sistema cerró esta pestaña para liberar memoria.",
+        handleSessionTerminated(message = "El sistema cerró esta pestaña para liberar memoria.")
+      }
+    }
+
+  private val contentBlockingDelegate =
+    object : ContentBlocking.Delegate {
+      override fun onContentBlocked(
+        session: GeckoSession,
+        event: ContentBlocking.BlockEvent,
+      ) {
+        if (closed) return
+        updateState { it.copy(blockedTrackersCount = it.blockedTrackersCount + 1) }
+      }
+    }
+
+  private val promptDelegate =
+    object : PromptDelegate {
+      override fun onPopupPrompt(
+        session: GeckoSession,
+        prompt: PromptDelegate.PopupPrompt,
+      ): GeckoResult<PromptResponse> {
+        val origin = UrlInputParser.extractDomain(prompt.targetUri ?: _state.value.url)
+        val decision = sessionCallbacks.resolveStoredPermission(origin, BrowserPermissionKind.POPUPS)
+        val allow =
+          when (decision) {
+            PermissionDecision.ALLOW -> true
+            PermissionDecision.BLOCK -> false
+            PermissionDecision.ASK -> !sessionCallbacks.isPopupBlockingEnabled()
+          }
+        return GeckoResult.fromValue(
+          prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
         )
+      }
+    }
+
+  private val permissionDelegate =
+    object : PermissionDelegate {
+      override fun onContentPermissionRequest(
+        session: GeckoSession,
+        perm: ContentPermission,
+      ): GeckoResult<Int> {
+        val kind = perm.permission.toBrowserPermissionKind()
+        if (kind == null) {
+          return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW)
+        }
+        val origin = UrlInputParser.extractDomain(perm.uri).ifBlank { perm.uri }
+        val policy = sessionCallbacks.resolveStoredPermission(origin, kind)
+        return when (policy) {
+          PermissionDecision.ALLOW -> GeckoResult.fromValue(ContentPermission.VALUE_ALLOW)
+          PermissionDecision.BLOCK -> GeckoResult.fromValue(ContentPermission.VALUE_DENY)
+          PermissionDecision.ASK -> {
+            val result = GeckoResult<Int>()
+            sessionCallbacks.onPermissionPromptRequested(
+              PendingPermissionPrompt(
+                origin = origin,
+                kind = kind,
+                onDecision = { allow, _ ->
+                  result.complete(
+                    if (allow) ContentPermission.VALUE_ALLOW else ContentPermission.VALUE_DENY
+                  )
+                },
+              )
+            )
+            result
+          }
+        }
+      }
+
+      override fun onMediaPermissionRequest(
+        session: GeckoSession,
+        uri: String,
+        video: Array<out MediaSource>?,
+        audio: Array<out MediaSource>?,
+        callback: MediaCallback,
+      ) {
+        val origin = UrlInputParser.extractDomain(uri).ifBlank { uri }
+        val wantsCamera = !video.isNullOrEmpty()
+        val wantsMic = !audio.isNullOrEmpty()
+        val kind = if (wantsCamera) BrowserPermissionKind.CAMERA else BrowserPermissionKind.MICROPHONE
+        val policy = sessionCallbacks.resolveStoredPermission(origin, kind)
+        when (policy) {
+          PermissionDecision.ALLOW -> callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+          PermissionDecision.BLOCK -> callback.reject()
+          PermissionDecision.ASK ->
+            sessionCallbacks.onPermissionPromptRequested(
+              PendingPermissionPrompt(
+                origin = origin,
+                kind = kind,
+                onDecision = { allow, _ ->
+                  if (allow && (wantsCamera || wantsMic)) {
+                    callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+                  } else {
+                    callback.reject()
+                  }
+                },
+              )
+            )
+        }
+      }
+    }
+
+  private val selectionActionDelegate =
+    object : SelectionActionDelegate {
+      override fun onShowActionRequest(
+        session: GeckoSession,
+        selection: SelectionActionDelegate.Selection,
+      ) {
+        if (closed) return
+        val selectedText = selection.text.orEmpty().trim()
+        val isPassword = (selection.flags and SelectionActionDelegate.FLAG_IS_PASSWORD) != 0
+        val isEditable = (selection.flags and SelectionActionDelegate.FLAG_IS_EDITABLE) != 0
+        if (selectedText.isNotEmpty() && !isPassword) {
+          sessionCallbacks.onTextSelectionRequested(
+            id,
+            TextSelectionTarget(text = selectedText, isEditable = isEditable, isPassword = false),
+          )
+        }
+      }
+    }
+
+  private val translationDelegate =
+    object : TranslationsController.SessionTranslation.Delegate {
+      override fun onOfferTranslate(session: GeckoSession) {
+        if (closed) return
+        updateState {
+          it.copy(translation = it.translation.copy(isOfferAvailable = true))
+        }
+      }
+
+      override fun onTranslationStateChange(
+        session: GeckoSession,
+        translationState: TranslationsController.SessionTranslation.TranslationState?,
+      ) {
+        if (closed || translationState == null) return
+        val detected = translationState.detectedLanguages?.docLangTag?.takeIf { it.isNotBlank() }
+        val pair = translationState.requestedTranslationPair
+        val isTranslated = pair != null && translationState.hasVisibleChange == true
+        updateState { current ->
+          current.copy(
+            translation =
+              current.translation.copy(
+                detectedSourceLang = detected ?: current.translation.detectedSourceLang,
+                targetLang = pair?.toLanguage ?: current.translation.targetLang,
+                isTranslated = isTranslated,
+                isTranslating = false,
+                errorMessage = translationState.error?.takeIf { it.isNotBlank() },
+              )
+          )
+        }
       }
     }
 
@@ -203,6 +455,10 @@ class GeckoTabSessionController(
     try {
       val runtime = runtimeProvider.getOrCreateRuntime()
       currentSession.open(runtime)
+      pendingSerializedState?.let { serialized ->
+        pendingSerializedState = null
+        SessionState.fromString(serialized)?.let { currentSession.restoreState(it) }
+      }
       updateState { it.copy(isSessionOpen = true, error = null) }
     } catch (t: Throwable) {
       updateState {
@@ -225,6 +481,10 @@ class GeckoTabSessionController(
   override fun loadUri(uri: String) {
     if (closed) return
     val trimmed = uri.trim()
+    if (UrlInputParser.isExternalAppScheme(trimmed)) {
+      sessionCallbacks.onExternalAppUriRequested(trimmed)
+      return
+    }
     if (!UrlInputParser.isAllowedNavigationUri(trimmed)) {
       updateState {
         it.copy(
@@ -245,12 +505,7 @@ class GeckoTabSessionController(
     if (!activeSession.isOpen) return
 
     updateState {
-      it.copy(
-        url = trimmed,
-        isLoading = true,
-        progress = 5,
-        error = null,
-      )
+      it.copy(url = trimmed, isLoading = true, progress = 5, error = null, isReaderModeActive = false)
     }
     activeSession.loadUri(trimmed)
   }
@@ -276,13 +531,22 @@ class GeckoTabSessionController(
     val activeSession = session
     if (activeSession == null || !activeSession.isOpen) {
       val lastUrl = _state.value.url
-      if (lastUrl.isNotBlank()) {
-        loadUri(lastUrl)
-      }
+      if (lastUrl.isNotBlank()) loadUri(lastUrl)
       return
     }
     updateState { it.copy(error = null, isLoading = true, progress = 5) }
     activeSession.reload()
+  }
+
+  override fun reloadBypassCache() {
+    if (closed) return
+    val activeSession = session
+    if (activeSession == null || !activeSession.isOpen) {
+      reload()
+      return
+    }
+    updateState { it.copy(error = null, isLoading = true, progress = 5) }
+    activeSession.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
   }
 
   override fun stop() {
@@ -294,17 +558,178 @@ class GeckoTabSessionController(
     updateState { it.copy(isLoading = false) }
   }
 
+  override fun setDesktopMode(enabled: Boolean) {
+    if (closed) return
+    sessionSettings.setUserAgentMode(
+      if (enabled) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+    )
+    sessionSettings.setViewportMode(
+      if (enabled) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+    )
+    updateState { it.copy(isDesktopMode = enabled) }
+    if (session?.isOpen == true) {
+      reloadBypassCache()
+    }
+  }
+
+  override fun findInPage(query: String, backwards: Boolean) {
+    if (closed) return
+    val trimmed = query
+    if (trimmed.isBlank()) {
+      clearFindInPage()
+      return
+    }
+    val activeSession = session ?: return
+    if (!activeSession.isOpen) return
+    val finder = activeSession.finder
+    finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+    val direction =
+      if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
+    updateState { it.copy(findState = it.findState.copy(isActive = true, query = trimmed)) }
+    finder.find(trimmed, direction).accept(
+      { result ->
+        if (closed || result == null) return@accept
+        updateState {
+          it.copy(
+            findState =
+              FindInPageState(
+                isActive = true,
+                query = trimmed,
+                currentMatch = result.current,
+                totalMatches = result.total,
+                found = result.found,
+                wrapped = result.wrapped,
+              )
+          )
+        }
+      },
+      {
+        if (!closed) {
+          updateState { it.copy(findState = it.findState.copy(found = false, totalMatches = 0)) }
+        }
+      },
+    )
+  }
+
+  override fun clearFindInPage() {
+    if (closed) return
+    session?.takeIf { it.isOpen }?.finder?.clear()
+    updateState { it.copy(findState = FindInPageState()) }
+  }
+
+  override fun translatePage(sourceLang: String?, targetLang: String) {
+    if (closed) return
+    val activeSession = session ?: return
+    if (!activeSession.isOpen) return
+    val current = _state.value.translation
+    // Avoid re-translating the exact same target language twice.
+    if (current.isTranslated && current.targetLang.equals(targetLang, ignoreCase = true)) {
+      return
+    }
+    val resolvedSource = sourceLang?.takeIf { it.isNotBlank() } ?: current.detectedSourceLang ?: "en"
+    if (resolvedSource.equals(targetLang, ignoreCase = true)) {
+      updateState {
+        it.copy(
+          translation =
+            it.translation.copy(
+              isTranslating = false,
+              errorMessage = "La página ya parece estar en ese idioma.",
+            )
+        )
+      }
+      return
+    }
+    val translator =
+      sessionTranslation ?: TranslationsController.SessionTranslation(activeSession).also {
+        sessionTranslation = it
+      }
+    updateState {
+      it.copy(
+        translation =
+          it.translation.copy(targetLang = targetLang, isTranslating = true, errorMessage = null)
+      )
+    }
+    translator.translate(resolvedSource, targetLang, null).accept(
+      {
+        if (!closed) {
+          updateState {
+            it.copy(
+              translation =
+                it.translation.copy(
+                  detectedSourceLang = resolvedSource,
+                  targetLang = targetLang,
+                  isTranslated = true,
+                  isTranslating = false,
+                  errorMessage = null,
+                )
+            )
+          }
+        }
+      },
+      { err ->
+        if (!closed) {
+          updateState {
+            it.copy(
+              translation =
+                it.translation.copy(
+                  isTranslating = false,
+                  errorMessage =
+                    err?.message?.takeIf { m -> m.isNotBlank() }
+                      ?: "El motor de traducción de GeckoView aún no está disponible para este par de idiomas.",
+                )
+            )
+          }
+        }
+      },
+    )
+  }
+
+  override fun restoreOriginalLanguage() {
+    if (closed) return
+    val activeSession = session ?: return
+    val translator = sessionTranslation ?: return
+    translator.restoreOriginalPage().accept(
+      {
+        if (!closed) {
+          updateState {
+            it.copy(
+              translation = it.translation.copy(isTranslated = false, isTranslating = false, errorMessage = null)
+            )
+          }
+        }
+      },
+      {
+        if (!closed) reload()
+      },
+    )
+  }
+
+  override fun restoreSessionState(serialized: String) {
+    if (closed || isPrivate || serialized.isBlank()) return
+    val activeSession = session
+    if (activeSession != null && activeSession.isOpen) {
+      SessionState.fromString(serialized)?.let { activeSession.restoreState(it) }
+    } else {
+      pendingSerializedState = serialized
+    }
+  }
+
+  override fun setReaderModeActive(active: Boolean) {
+    if (closed) return
+    updateState { it.copy(isReaderModeActive = active) }
+  }
+
+  override fun setGroupId(groupId: TabGroupId?) {
+    if (closed) return
+    updateState { it.copy(groupId = groupId) }
+  }
+
   override fun close() {
     if (closed) return
     closed = true
     disposeCurrentSession()
     updateState {
-      it.copy(
-        isSessionOpen = false,
-        isLoading = false,
-        canGoBack = false,
-        canGoForward = false,
-      )
+      it.copy(isSessionOpen = false, isLoading = false, canGoBack = false, canGoForward = false)
     }
   }
 
@@ -320,6 +745,11 @@ class GeckoTabSessionController(
       setNavigationDelegate(navigationDelegate)
       setProgressDelegate(progressDelegate)
       setContentDelegate(contentDelegate)
+      setContentBlockingDelegate(contentBlockingDelegate)
+      setPromptDelegate(promptDelegate)
+      setPermissionDelegate(permissionDelegate)
+      setSelectionActionDelegate(selectionActionDelegate)
+      setTranslationsSessionDelegate(translationDelegate)
     }
 
   private fun handleSessionTerminated(message: String) {
@@ -344,9 +774,15 @@ class GeckoTabSessionController(
   private fun disposeCurrentSession() {
     val activeSession = session ?: return
     session = null
+    sessionTranslation = null
     activeSession.navigationDelegate = null
     activeSession.progressDelegate = null
     activeSession.contentDelegate = null
+    activeSession.contentBlockingDelegate = null
+    activeSession.promptDelegate = null
+    activeSession.permissionDelegate = null
+    activeSession.selectionActionDelegate = null
+    activeSession.translationsSessionDelegate = null
     if (activeSession.isOpen) {
       activeSession.close()
     }
@@ -374,13 +810,71 @@ private fun SecurityInformation.toBrowserSecurityState(): BrowserSecurityState {
         BrowserSecurityStatus.INSECURE
       else -> BrowserSecurityStatus.UNKNOWN
     }
+  val certInfo =
+    certificate?.let { cert ->
+      CertificateInfo(
+        subject = cert.subjectX500Principal?.name?.takeIf { it.isNotBlank() },
+        issuer = cert.issuerX500Principal?.name?.takeIf { it.isNotBlank() },
+        validFromMillis = cert.notBefore?.time,
+        validToMillis = cert.notAfter?.time,
+      )
+    }
   return BrowserSecurityState(
     status = status,
     host = host.takeIf { it.isNotBlank() },
     origin = origin?.takeIf { it.isNotBlank() },
     isException = isException,
+    certificate = certInfo,
   )
 }
+
+private fun Int.toBrowserPermissionKind(): BrowserPermissionKind? =
+  when (this) {
+    PermissionDelegate.PERMISSION_GEOLOCATION -> BrowserPermissionKind.LOCATION
+    PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> BrowserPermissionKind.NOTIFICATIONS
+    else -> null
+  }
+
+private fun extractFileName(
+  uri: String,
+  contentDisposition: String?,
+  mimeType: String?,
+): String {
+  if (!contentDisposition.isNullOrBlank()) {
+    val utf8Match = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(contentDisposition)
+    if (utf8Match != null) {
+      val decoded = runCatching {
+        URLDecoder.decode(utf8Match.groupValues[1].trim(), StandardCharsets.UTF_8.name())
+      }.getOrNull()
+      if (!decoded.isNullOrBlank()) return sanitizeFileName(decoded)
+    }
+    val plainMatch = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(contentDisposition)
+    if (plainMatch != null) {
+      val candidate = plainMatch.groupValues[1].trim()
+      if (candidate.isNotBlank()) return sanitizeFileName(candidate)
+    }
+  }
+  val pathPart = uri.substringBefore('?').substringBefore('#').substringAfterLast('/').trim()
+  if (pathPart.isNotBlank() && pathPart.contains('.')) {
+    val decoded = runCatching { URLDecoder.decode(pathPart, StandardCharsets.UTF_8.name()) }.getOrDefault(pathPart)
+    return sanitizeFileName(decoded)
+  }
+  val ext =
+    when {
+      mimeType == null -> "bin"
+      mimeType.contains("pdf") -> "pdf"
+      mimeType.contains("png") -> "png"
+      mimeType.contains("jpeg") || mimeType.contains("jpg") -> "jpg"
+      mimeType.contains("zip") -> "zip"
+      mimeType.contains("json") -> "json"
+      mimeType.contains("plain") -> "txt"
+      else -> "bin"
+    }
+  return "descarga_veyra.$ext"
+}
+
+private fun sanitizeFileName(raw: String): String =
+  raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "descarga_veyra.bin" }
 
 private fun WebRequestError.toBrowserLoadError(uri: String?): BrowserLoadError {
   val mappedCategory =

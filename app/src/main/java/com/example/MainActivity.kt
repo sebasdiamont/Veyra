@@ -1,35 +1,47 @@
 package com.example
 
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.di.BrowserEngineEvent
 import com.example.navigation.VeyraNavHost
+import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
+import com.sebasdiamont.veyra.core.designsystem.theme.VeyraAccentPalette
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraTheme
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.feature.home.BrowserViewModel
 import com.sebasdiamont.veyra.feature.home.HomeViewModel
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+  private val pendingExternalUrl = MutableStateFlow<String?>(null)
+  private var activeBrowserViewModel: BrowserViewModel? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    captureIncomingViewIntent(intent)
 
     val container = (application as VeyraApplication).container
 
     setContent {
-      var themeMode by rememberSaveable { mutableStateOf(VeyraThemeMode.SYSTEM) }
       val homeViewModel: HomeViewModel =
         viewModel(
           factory =
@@ -50,12 +62,63 @@ class MainActivity : ComponentActivity() {
               sessionManager = container.browserSessionManager,
               localBrowserRepository = container.localBrowserRepository,
               authSessionProvider = container.authSessionProvider,
+              runtimeProvider = container.geckoRuntimeProvider,
+              preferencesStore = container.preferencesStore,
+              libraryRepository = container.libraryRepository,
+              downloadsRepository = container.downloadsRepository,
+              tabPersistenceRepository = container.tabPersistenceRepository,
+              sitePermissionsRepository = container.sitePermissionsRepository,
+              downloadManager = container.downloadManager,
+              articleExtractor = container.articleExtractor,
             )
         )
+      activeBrowserViewModel = browserViewModel
+
       val uiState by homeViewModel.uiState.collectAsStateWithLifecycle()
       val browserUiState by browserViewModel.uiState.collectAsStateWithLifecycle()
+      val externalUrl by pendingExternalUrl.collectAsStateWithLifecycle()
 
-      VeyraTheme(themeMode = themeMode) {
+      LaunchedEffect(container) {
+        container.browserEvents.collect { event ->
+          when (event) {
+            is BrowserEngineEvent.DownloadRequested ->
+              browserViewModel.handleIncomingDownload(event.download)
+            is BrowserEngineEvent.ContextMenuRequested ->
+              browserViewModel.showContextMenu(event.tabId, event.target)
+            is BrowserEngineEvent.TextSelectionRequested ->
+              browserViewModel.showTextSelection(event.tabId, event.target)
+            is BrowserEngineEvent.ExternalAppUriRequested ->
+              openExternalUriSafely(event.uri, browserViewModel)
+            is BrowserEngineEvent.PermissionPromptRequested ->
+              browserViewModel.showPermissionPrompt(event.prompt)
+          }
+        }
+      }
+
+      LaunchedEffect(externalUrl, browserUiState.preferences.openExternalLinksInVeyra) {
+        val url = externalUrl ?: return@LaunchedEffect
+        pendingExternalUrl.value = null
+        if (browserUiState.preferences.openExternalLinksInVeyra) {
+          browserViewModel.openExternalLink(url)
+        } else {
+          openExternalUriSafely(url, browserViewModel)
+        }
+      }
+
+      val prefs = browserUiState.preferences
+      val themeMode =
+        VeyraThemeMode.entries.firstOrNull { it.name == prefs.themeModeKey }
+          ?: VeyraThemeMode.SYSTEM
+      val accentPalette =
+        VeyraAccentPalette.entries.firstOrNull { it.name == prefs.accentColorKey }
+          ?: VeyraAccentPalette.PURPLE
+
+      VeyraTheme(
+        themeMode = themeMode,
+        accentPalette = accentPalette,
+        uiFontScale = prefs.uiFontScale,
+        animationsEnabled = prefs.animationsEnabled,
+      ) {
         Scaffold(
           modifier = Modifier.fillMaxSize(),
           containerColor = Color.Transparent,
@@ -64,28 +127,89 @@ class MainActivity : ComponentActivity() {
             uiState = uiState,
             browserUiState = browserUiState,
             themeMode = themeMode,
-            onSelectThemeMode = { themeMode = it },
+            animationsEnabled = prefs.animationsEnabled,
+            onSelectThemeMode = { mode ->
+              browserViewModel.updatePreferences { it.copy(themeModeKey = mode.name) }
+            },
             onCycleThemeMode = {
-              themeMode =
+              val next =
                 when (themeMode) {
                   VeyraThemeMode.SYSTEM -> VeyraThemeMode.DARK
                   VeyraThemeMode.DARK -> VeyraThemeMode.LIGHT
                   VeyraThemeMode.LIGHT -> VeyraThemeMode.SYSTEM
                 }
+              browserViewModel.updatePreferences { it.copy(themeModeKey = next.name) }
             },
             resolveGeckoSession = browserViewModel::getGeckoSessionOrNull,
+            thumbnailProvider = browserViewModel::getTabThumbnail,
+            onStoreThumbnail = browserViewModel::storeTabThumbnail,
             onEnsureActiveTab = browserViewModel::ensureActiveTab,
+            onOmniboxQueryChange = browserViewModel::updateOmniboxQuery,
             onSubmitBrowserInput = browserViewModel::submitInput,
             onBrowserGoBack = browserViewModel::goBack,
             onBrowserGoForward = browserViewModel::goForward,
             onBrowserReloadOrStop = browserViewModel::reloadOrStop,
             onBrowserRetryCurrentTab = browserViewModel::reload,
-            onNewTab = { browserViewModel.openNewTab() },
+            onNewTab = { priv, gid -> browserViewModel.openNewTab(isPrivate = priv, groupId = gid) },
+            onOpenBackgroundTab = { url -> browserViewModel.openNewTab(initialUrl = url, select = false) },
             onSelectTab = browserViewModel::selectTab,
             onCloseTab = browserViewModel::closeTab,
+            onCloseOtherTabs = { id -> browserViewModel.closeOtherTabs(id) },
+            onCloseAllTabs = browserViewModel::closeAllTabs,
+            onCloseAllPrivateTabs = browserViewModel::closeAllPrivateTabs,
+            onRestoreClosedTab = browserViewModel::restoreLastClosedTab,
+            onCreateGroup = browserViewModel::createTabGroup,
+            onDeleteGroup = browserViewModel::deleteTabGroup,
+            onMoveTabToGroup = browserViewModel::moveTabToGroup,
             onToggleBookmarkCurrentPage = browserViewModel::toggleBookmarkForCurrentPage,
             onOpenBookmark = browserViewModel::openBookmark,
             onDeleteBookmark = browserViewModel::deleteBookmark,
+            onUpdateBookmark = browserViewModel::updateBookmark,
+            onToggleBookmarkFavorite = browserViewModel::setBookmarkFavorite,
+            onCreateBookmarkFolder = browserViewModel::createBookmarkFolder,
+            onDeleteBookmarkFolder = browserViewModel::deleteBookmarkFolder,
+            onSaveToReadingList = browserViewModel::saveToReadingList,
+            onSaveCurrentPageToReadingList = browserViewModel::saveCurrentPageToReadingList,
+            onToggleReadingListRead = browserViewModel::toggleReadingListItemRead,
+            onDeleteReadingListItem = browserViewModel::deleteReadingListItem,
+            onDeleteHistoryEntry = browserViewModel::deleteHistoryEntry,
+            onClearHistory = browserViewModel::clearHistory,
+            onToggleDesktopMode = browserViewModel::toggleDesktopMode,
+            onFindInPage = browserViewModel::findInPage,
+            onClearFindInPage = browserViewModel::clearFindInPage,
+            onRefreshTranslationLanguages = browserViewModel::refreshTranslationLanguages,
+            onTranslatePage = browserViewModel::translateCurrentPage,
+            onRestoreOriginalLanguage = browserViewModel::restoreOriginalLanguage,
+            onToggleReaderMode = browserViewModel::toggleReaderMode,
+            onCloseReaderMode = browserViewModel::closeReaderMode,
+            onUpdateReaderPrefs = { fontSize, width, theme ->
+              browserViewModel.updatePreferences { current ->
+                current.copy(
+                  readerFontSizeSp = fontSize ?: current.readerFontSizeSp,
+                  readerWidthDp = width ?: current.readerWidthDp,
+                  readerTheme = theme ?: current.readerTheme,
+                )
+              }
+            },
+            onSetTrackingProtection = browserViewModel::setTrackingProtectionMode,
+            onUpdatePreferences = browserViewModel::updatePreferences,
+            onRevokePermission = browserViewModel::revokeSitePermission,
+            onClearBrowsingData = browserViewModel::clearBrowsingData,
+            onConfirmDuplicateDownload = browserViewModel::confirmDuplicateDownload,
+            onDismissDuplicateDownload = browserViewModel::dismissDuplicateDownload,
+            onDismissContextMenu = browserViewModel::dismissContextMenu,
+            onDismissTextSelection = browserViewModel::dismissTextSelection,
+            onAnswerPermissionPrompt = browserViewModel::answerPermissionPrompt,
+            onCancelDownload = { id -> browserViewModel.cancelDownload(id) },
+            onRetryDownload = { id -> browserViewModel.retryDownload(id) },
+            onDeleteDownload = { id -> browserViewModel.deleteDownload(id) },
+            onClearDownloadHistory = browserViewModel::clearDownloadHistory,
+            onOpenDownloadedFile = { rec -> openDownloadedFile(rec, browserViewModel) },
+            onShareDownloadedFile = { rec -> shareDownloadedFile(rec, browserViewModel) },
+            onOpenDownloadsFolder = { openDownloadsFolder(browserViewModel) },
+            onCopyText = { text -> copyToClipboard(text, browserViewModel) },
+            onShareText = { text -> shareText(text) },
+            onOpenExternalApp = { uri -> openExternalUriSafely(uri, browserViewModel) },
             onDismissBrowserInputError = browserViewModel::dismissInputError,
             onDismissBrowserNotice = browserViewModel::dismissNotice,
             onSignInWithGoogle = homeViewModel::signInWithGoogle,
@@ -102,5 +226,94 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    captureIncomingViewIntent(intent)
+  }
+
+  override fun onStop() {
+    activeBrowserViewModel?.persistSessionNow()
+    super.onStop()
+  }
+
+  private fun captureIncomingViewIntent(intent: Intent?) {
+    if (intent?.action != Intent.ACTION_VIEW) return
+    val uri = intent.dataString?.trim().orEmpty()
+    if (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) {
+      pendingExternalUrl.value = uri
+    }
+  }
+
+  private fun copyToClipboard(text: String, vm: BrowserViewModel) {
+    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Veyra", text))
+    vm.showNotice("Copiado al portapapeles.")
+  }
+
+  private fun shareText(text: String) {
+    val shareIntent =
+      Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+      }
+    runCatching { startActivity(Intent.createChooser(shareIntent, "Compartir")) }
+  }
+
+  private fun openExternalUriSafely(uriString: String, vm: BrowserViewModel) {
+    val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+    val viewIntent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val launched = runCatching { startActivity(viewIntent) }.isSuccess
+    if (!launched) {
+      vm.showNotice("No hay una aplicación instalada para abrir este enlace.")
+    }
+  }
+
+  private fun resolveDownloadUri(record: DownloadRecordEntity): Uri? {
+    record.contentUri?.takeIf { it.isNotBlank() }?.let { return Uri.parse(it) }
+    val path = record.localPath?.takeIf { it.isNotBlank() } ?: return null
+    val file = File(path)
+    if (!file.exists()) return null
+    return runCatching {
+      FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+    }.getOrNull()
+  }
+
+  private fun openDownloadedFile(record: DownloadRecordEntity, vm: BrowserViewModel) {
+    val uri = resolveDownloadUri(record)
+    if (uri == null) {
+      vm.showNotice("El archivo ya no está disponible en el dispositivo.")
+      return
+    }
+    val intent =
+      Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, record.mimeType?.takeIf { it.isNotBlank() } ?: "*/*")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    val launched = runCatching { startActivity(Intent.createChooser(intent, "Abrir archivo")) }.isSuccess
+    if (!launched) vm.showNotice("No se encontró una aplicación para abrir este tipo de archivo.")
+  }
+
+  private fun shareDownloadedFile(record: DownloadRecordEntity, vm: BrowserViewModel) {
+    val uri = resolveDownloadUri(record)
+    if (uri == null) {
+      vm.showNotice("El archivo ya no está disponible para compartir.")
+      return
+    }
+    val intent =
+      Intent(Intent.ACTION_SEND).apply {
+        type = record.mimeType?.takeIf { it.isNotBlank() } ?: "*/*"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    runCatching { startActivity(Intent.createChooser(intent, "Compartir archivo")) }
+  }
+
+  private fun openDownloadsFolder(vm: BrowserViewModel) {
+    val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+    val launched = runCatching { startActivity(intent) }.isSuccess
+    if (!launched) vm.showNotice("No se pudo abrir la carpeta de descargas del sistema.")
   }
 }

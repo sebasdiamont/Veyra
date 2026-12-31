@@ -9,8 +9,18 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-  entities = [BookmarkEntity::class, HistoryEntryEntity::class, SyncCheckpointEntity::class],
-  version = 3,
+  entities = [
+    BookmarkEntity::class,
+    HistoryEntryEntity::class,
+    SyncCheckpointEntity::class,
+    BookmarkFolderEntity::class,
+    ReadingListItemEntity::class,
+    DownloadRecordEntity::class,
+    SavedTabEntity::class,
+    TabGroupEntity::class,
+    SitePermissionRecordEntity::class,
+  ],
+  version = 4,
   exportSchema = false,
 )
 @TypeConverters(VeyraRoomConverters::class)
@@ -20,6 +30,16 @@ abstract class VeyraDatabase : RoomDatabase() {
   abstract fun historyDao(): HistoryDao
 
   abstract fun syncCheckpointDao(): SyncCheckpointDao
+
+  abstract fun bookmarkFolderDao(): BookmarkFolderDao
+
+  abstract fun readingListDao(): ReadingListDao
+
+  abstract fun downloadDao(): DownloadDao
+
+  abstract fun savedTabDao(): SavedTabDao
+
+  abstract fun sitePermissionDao(): SitePermissionDao
 
   companion object {
     const val DATABASE_NAME: String = "veyra_local.db"
@@ -34,14 +54,9 @@ abstract class VeyraDatabase : RoomDatabase() {
         "hex(randomblob(6))" +
         ")"
 
-    /**
-     * Non-destructive migration preserving all v1 bookmarks and history entries as local unowned
-     * (`ownerUid IS NULL`) records with unique `syncId` UUIDs and `PENDING_UPSERT` sync state.
-     */
     val MIGRATION_1_2: Migration =
       object : Migration(1, 2) {
         override fun migrate(db: SupportSQLiteDatabase) {
-          // 1. Migrate bookmarks table
           db.execSQL("ALTER TABLE bookmarks ADD COLUMN syncId TEXT NOT NULL DEFAULT ''")
           db.execSQL("ALTER TABLE bookmarks ADD COLUMN ownerUid TEXT DEFAULT NULL")
           db.execSQL(
@@ -49,9 +64,7 @@ abstract class VeyraDatabase : RoomDatabase() {
           )
           db.execSQL("ALTER TABLE bookmarks ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
           db.execSQL("ALTER TABLE bookmarks ADD COLUMN deletedAtMillis INTEGER DEFAULT NULL")
-          db.execSQL(
-            "UPDATE bookmarks SET syncId = $SQLITE_UUID_V4_EXPR WHERE syncId = ''"
-          )
+          db.execSQL("UPDATE bookmarks SET syncId = $SQLITE_UUID_V4_EXPR WHERE syncId = ''")
           db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS index_bookmarks_ownerUid_syncId " +
               "ON bookmarks(ownerUid, syncId)"
@@ -64,7 +77,6 @@ abstract class VeyraDatabase : RoomDatabase() {
             "CREATE INDEX IF NOT EXISTS index_bookmarks_syncState ON bookmarks(syncState)"
           )
 
-          // 2. Migrate history_entries table
           db.execSQL("ALTER TABLE history_entries ADD COLUMN syncId TEXT NOT NULL DEFAULT ''")
           db.execSQL("ALTER TABLE history_entries ADD COLUMN ownerUid TEXT DEFAULT NULL")
           db.execSQL("ALTER TABLE history_entries ADD COLUMN updatedAtMillis INTEGER NOT NULL DEFAULT 0")
@@ -92,9 +104,6 @@ abstract class VeyraDatabase : RoomDatabase() {
         }
       }
 
-    /**
-     * Non-destructive migration adding the per-owner incremental sync checkpoint table.
-     */
     val MIGRATION_2_3: Migration =
       object : Migration(2, 3) {
         override fun migrate(db: SupportSQLiteDatabase) {
@@ -113,6 +122,117 @@ abstract class VeyraDatabase : RoomDatabase() {
         }
       }
 
+    /**
+     * Non-destructive migration adding local-only bookmark attributes and browser expansion tables
+     * (folders, reading list, downloads, saved tabs, tab groups, and site permissions).
+     */
+    val MIGRATION_3_4: Migration =
+      object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE bookmarks ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0")
+          db.execSQL("ALTER TABLE bookmarks ADD COLUMN useCount INTEGER NOT NULL DEFAULT 0")
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `bookmark_folders` (
+              `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+              `ownerUid` TEXT,
+              `name` TEXT NOT NULL,
+              `parentFolderName` TEXT,
+              `createdAtMillis` INTEGER NOT NULL
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_bookmark_folders_ownerUid_name " +
+              "ON bookmark_folders(ownerUid, name)"
+          )
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `reading_list` (
+              `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+              `ownerUid` TEXT,
+              `title` TEXT NOT NULL,
+              `url` TEXT NOT NULL,
+              `isRead` INTEGER NOT NULL,
+              `savedAtMillis` INTEGER NOT NULL,
+              `readAtMillis` INTEGER
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_reading_list_ownerUid_url " +
+              "ON reading_list(ownerUid, url)"
+          )
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `downloads` (
+              `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+              `fileName` TEXT NOT NULL,
+              `sourceUrl` TEXT NOT NULL,
+              `mimeType` TEXT,
+              `contentUri` TEXT,
+              `localPath` TEXT,
+              `totalBytes` INTEGER NOT NULL,
+              `downloadedBytes` INTEGER NOT NULL,
+              `speedBytesPerSec` INTEGER NOT NULL,
+              `status` TEXT NOT NULL,
+              `errorMessage` TEXT,
+              `createdAtMillis` INTEGER NOT NULL,
+              `completedAtMillis` INTEGER
+            )
+            """.trimIndent()
+          )
+          db.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_downloads_createdAtMillis ON downloads(createdAtMillis)"
+          )
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `saved_tabs` (
+              `tabId` TEXT NOT NULL,
+              `url` TEXT NOT NULL,
+              `title` TEXT NOT NULL,
+              `groupId` TEXT,
+              `sortOrder` INTEGER NOT NULL,
+              `isDesktopMode` INTEGER NOT NULL,
+              `isActive` INTEGER NOT NULL,
+              `sessionState` TEXT,
+              `updatedAtMillis` INTEGER NOT NULL,
+              PRIMARY KEY(`tabId`)
+            )
+            """.trimIndent()
+          )
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `tab_groups` (
+              `groupId` TEXT NOT NULL,
+              `name` TEXT NOT NULL,
+              `colorKey` TEXT NOT NULL,
+              `sortOrder` INTEGER NOT NULL,
+              `createdAtMillis` INTEGER NOT NULL,
+              PRIMARY KEY(`groupId`)
+            )
+            """.trimIndent()
+          )
+
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `site_permissions` (
+              `origin` TEXT NOT NULL,
+              `permissionKey` TEXT NOT NULL,
+              `decision` TEXT NOT NULL,
+              `updatedAtMillis` INTEGER NOT NULL,
+              PRIMARY KEY(`origin`, `permissionKey`)
+            )
+            """.trimIndent()
+          )
+        }
+      }
+
     @Volatile private var instance: VeyraDatabase? = null
 
     fun getInstance(context: Context): VeyraDatabase {
@@ -124,7 +244,7 @@ abstract class VeyraDatabase : RoomDatabase() {
                 VeyraDatabase::class.java,
                 DATABASE_NAME,
               )
-              .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
               .build()
               .also { instance = it }
         }

@@ -130,6 +130,42 @@ interface BookmarkDao {
   @Query(
     """
     UPDATE bookmarks
+    SET title = :title,
+        url = :url,
+        folder = :folder,
+        updatedAtMillis = :timestampMillis,
+        syncState = 'PENDING_UPSERT'
+    WHERE id = :id
+    """
+  )
+  suspend fun updateDetails(
+    id: Long,
+    title: String,
+    url: String,
+    folder: String,
+    timestampMillis: Long,
+  )
+
+  @Query("UPDATE bookmarks SET isFavorite = :isFavorite WHERE id = :id")
+  suspend fun setFavorite(id: Long, isFavorite: Boolean)
+
+  @Query("UPDATE bookmarks SET useCount = useCount + 1 WHERE id = :id")
+  suspend fun incrementUseCount(id: Long)
+
+  @Query(
+    """
+    UPDATE bookmarks
+    SET folder = :newFolder,
+        updatedAtMillis = :timestampMillis,
+        syncState = 'PENDING_UPSERT'
+    WHERE id = :id
+    """
+  )
+  suspend fun moveToFolder(id: Long, newFolder: String, timestampMillis: Long)
+
+  @Query(
+    """
+    UPDATE bookmarks
     SET syncState = 'SYNCED'
     WHERE ownerUid = :ownerUid
       AND syncId = :syncId
@@ -269,6 +305,21 @@ interface HistoryDao {
   )
   suspend fun markSynced(ownerUid: String, syncIds: List<String>)
 
+  @Query("DELETE FROM history_entries WHERE ownerUid IS NULL AND visitedAtMillis >= :sinceMillis")
+  suspend fun clearUnownedSince(sinceMillis: Long)
+
+  @Query(
+    """
+    UPDATE history_entries
+    SET isDeleted = 1,
+        deletedAtMillis = :timestampMillis,
+        updatedAtMillis = :timestampMillis,
+        syncState = 'PENDING_DELETE'
+    WHERE ownerUid = :ownerUid AND isDeleted = 0 AND visitedAtMillis >= :sinceMillis
+    """
+  )
+  suspend fun softClearForOwnerSince(ownerUid: String, sinceMillis: Long, timestampMillis: Long)
+
   @Query(
     """
     UPDATE history_entries
@@ -303,4 +354,121 @@ interface SyncCheckpointDao {
 
   @Query("DELETE FROM sync_checkpoints WHERE ownerUid = :ownerUid")
   suspend fun clearForOwner(ownerUid: String)
+}
+
+@Dao
+interface BookmarkFolderDao {
+  @Query(
+    """
+    SELECT * FROM bookmark_folders
+    WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+    ORDER BY name COLLATE NOCASE ASC
+    """
+  )
+  fun observeForOwner(ownerUid: String?): Flow<List<BookmarkFolderEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insert(folder: BookmarkFolderEntity): Long
+
+  @Query("DELETE FROM bookmark_folders WHERE id = :id")
+  suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface ReadingListDao {
+  @Query(
+    """
+    SELECT * FROM reading_list
+    WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+    ORDER BY isRead ASC, savedAtMillis DESC
+    """
+  )
+  fun observeForOwner(ownerUid: String?): Flow<List<ReadingListItemEntity>>
+
+  @Query(
+    """
+    SELECT * FROM reading_list
+    WHERE ((:ownerUid IS NULL AND ownerUid IS NULL) OR ownerUid = :ownerUid)
+      AND url = :url
+    LIMIT 1
+    """
+  )
+  suspend fun findByOwnerAndUrl(ownerUid: String?, url: String): ReadingListItemEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(item: ReadingListItemEntity): Long
+
+  @Query("UPDATE reading_list SET isRead = :isRead, readAtMillis = :readAtMillis WHERE id = :id")
+  suspend fun setReadStatus(id: Long, isRead: Boolean, readAtMillis: Long?)
+
+  @Query("DELETE FROM reading_list WHERE id = :id")
+  suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface DownloadDao {
+  @Query("SELECT * FROM downloads ORDER BY createdAtMillis DESC")
+  fun observeAll(): Flow<List<DownloadRecordEntity>>
+
+  @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): DownloadRecordEntity?
+
+  @Query("SELECT * FROM downloads WHERE sourceUrl = :url AND status IN ('COMPLETED', 'DOWNLOADING', 'WAITING') LIMIT 1")
+  suspend fun findActiveOrCompletedByUrl(url: String): DownloadRecordEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(record: DownloadRecordEntity): Long
+
+  @Query("DELETE FROM downloads WHERE id = :id")
+  suspend fun deleteById(id: Long)
+
+  @Query("DELETE FROM downloads WHERE status IN ('COMPLETED', 'CANCELLED', 'ERROR')")
+  suspend fun clearFinished()
+}
+
+@Dao
+interface SavedTabDao {
+  @Query("SELECT * FROM saved_tabs ORDER BY sortOrder ASC")
+  suspend fun getAllTabs(): List<SavedTabEntity>
+
+  @Query("SELECT * FROM tab_groups ORDER BY sortOrder ASC")
+  suspend fun getAllGroups(): List<TabGroupEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertTabs(tabs: List<SavedTabEntity>)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertGroups(groups: List<TabGroupEntity>)
+
+  @Query("DELETE FROM saved_tabs")
+  suspend fun clearTabs()
+
+  @Query("DELETE FROM tab_groups")
+  suspend fun clearGroups()
+
+  @Transaction
+  suspend fun replaceSession(groups: List<TabGroupEntity>, tabs: List<SavedTabEntity>) {
+    clearTabs()
+    clearGroups()
+    if (groups.isNotEmpty()) upsertGroups(groups)
+    if (tabs.isNotEmpty()) upsertTabs(tabs)
+  }
+}
+
+@Dao
+interface SitePermissionDao {
+  @Query("SELECT * FROM site_permissions ORDER BY origin ASC, permissionKey ASC")
+  fun observeAll(): Flow<List<SitePermissionRecordEntity>>
+
+  @Query("SELECT * FROM site_permissions WHERE origin = :origin AND permissionKey = :permissionKey LIMIT 1")
+  suspend fun get(origin: String, permissionKey: String): SitePermissionRecordEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(record: SitePermissionRecordEntity)
+
+  @Query("DELETE FROM site_permissions WHERE origin = :origin AND permissionKey = :permissionKey")
+  suspend fun delete(origin: String, permissionKey: String)
+
+  @Query("DELETE FROM site_permissions")
+  suspend fun clearAll()
 }
