@@ -462,6 +462,8 @@ interface TabSessionHandle {
 
   fun goBack()
 
+  fun canGoBack(): Boolean = state.value.canGoBack
+
   fun goForward()
 
   fun reload()

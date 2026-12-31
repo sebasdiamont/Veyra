@@ -1137,6 +1137,8 @@ class GeckoTabSessionController(
     activeSession.loadUri(trimmed)
   }
 
+  override fun canGoBack(): Boolean = historyTracker.effectiveCanGoBack()
+
   override fun goBack() {
     if (closed) return
     val activeSession = session

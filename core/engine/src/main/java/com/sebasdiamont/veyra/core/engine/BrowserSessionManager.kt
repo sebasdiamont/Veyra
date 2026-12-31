@@ -371,7 +371,9 @@ class BrowserSessionManager(
     synchronized(lock) {
       val targetId = tabId ?: activeTabId ?: return false
       val state = tabStates[targetId] ?: return false
-      if (state.canGoBack) return true
+      val handle = handles[targetId]
+      val handleCanGoBack = handle?.canGoBack() == true
+      if (state.canGoBack || handleCanGoBack) return true
       val openerId = state.openerTabId
       if (openerId != null && handles.containsKey(openerId)) return true
       tabBackStack.any { id -> id != targetId && handles.containsKey(id) }
@@ -379,10 +381,10 @@ class BrowserSessionManager(
 
   /**
    * Navigates back with strict priority:
-   * 1) Active tab page history (`canGoBack` / internal stack),
+   * 1) Active tab page history (`canGoBack` / internal fallback stack),
    * 2) Close a child tab spawned by `target="_blank"`/`window.open` and return to opener,
    * 3) Pop the previous tab from [tabBackStack].
-   * Always delegates to the active handle if page history may exist natively.
+   * Always delegates to the active handle if page history may exist natively or via fallback stack.
    */
   fun goBack(tabId: BrowserTabId? = null) {
     val action: Triple<TabSessionHandle?, BrowserTabId?, BrowserTabId?> =
@@ -391,10 +393,14 @@ class BrowserSessionManager(
         val state = tabStates[targetId]
         val handle = handles[targetId]
         val openerId = state?.openerTabId?.takeIf { handles.containsKey(it) }
+        val handleCanGoBack = handle?.canGoBack() == true
+        val effectiveCanGoBack = (state?.canGoBack == true) || handleCanGoBack
         when {
-          state != null && !state.canGoBack && openerId != null ->
+          effectiveCanGoBack ->
+            Triple(handle, null, null)
+          state != null && !effectiveCanGoBack && openerId != null ->
             Triple(null, targetId, openerId)
-          state != null && !state.canGoBack && targetId == activeTabId -> {
+          state != null && !effectiveCanGoBack && targetId == activeTabId -> {
             val prevFromStack = popPreviousValidTabLocked(exclude = targetId)
             if (prevFromStack != null) Triple(null, null, prevFromStack)
             else Triple(handle, null, null)
