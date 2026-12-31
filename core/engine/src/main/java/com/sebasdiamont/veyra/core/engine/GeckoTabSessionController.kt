@@ -104,11 +104,7 @@ class GeckoTabSessionController(
   private var hibernated: Boolean = false
   private var hasScheduledTimers: Boolean = false
   private var hasScheduledTranslationTimer: Boolean = false
-  private var geckoCanGoBack: Boolean = false
-  private var geckoCanGoForward: Boolean = false
-  private val internalBackStack = ArrayDeque<String>()
-  private val internalForwardStack = ArrayDeque<String>()
-  private var isInternalHistoryNavigation: Boolean = false
+  private val historyTracker = TabHistoryTracker(maxEntries = MAX_INTERNAL_HISTORY)
   private val mainHandler: Handler by lazy(LazyThreadSafetyMode.NONE) {
     Handler(Looper.getMainLooper())
   }
@@ -173,33 +169,9 @@ class GeckoTabSessionController(
     mainHandler.postDelayed(translationWatchdogRunnable, TRANSLATION_WATCHDOG_TIMEOUT_MS)
   }
 
-  private fun recordNavigationUrl(previousUrl: String, nextUrl: String) {
-    val prev = previousUrl.trim()
-    val next = nextUrl.trim()
-    if (next.isEmpty() || next.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)) return
-    if (isInternalHistoryNavigation) {
-      isInternalHistoryNavigation = false
-      return
-    }
-    if (prev.isNotEmpty() && !prev.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) && prev != next) {
-      // Never wipe back stack on pushState/replaceState; only push distinct transitions.
-      if (internalBackStack.lastOrNull() != prev) {
-        internalBackStack.addLast(prev)
-        while (internalBackStack.size > MAX_INTERNAL_HISTORY) {
-          internalBackStack.removeFirst()
-        }
-      }
-      if (internalForwardStack.lastOrNull() == next) {
-        internalForwardStack.removeLast()
-      } else {
-        internalForwardStack.clear()
-      }
-    }
-  }
+  private fun effectiveCanGoBack(): Boolean = historyTracker.effectiveCanGoBack()
 
-  private fun effectiveCanGoBack(): Boolean = geckoCanGoBack || internalBackStack.isNotEmpty()
-
-  private fun effectiveCanGoForward(): Boolean = geckoCanGoForward || internalForwardStack.isNotEmpty()
+  private fun effectiveCanGoForward(): Boolean = historyTracker.effectiveCanGoForward()
 
   private val historyDelegate =
     object : HistoryDelegate {
@@ -208,23 +180,21 @@ class GeckoTabSessionController(
         historyList: HistoryDelegate.HistoryList,
       ) {
         if (closed) return
-        geckoCanGoBack = historyList.currentIndex > 0
-        geckoCanGoForward = historyList.currentIndex < historyList.size - 1
+        historyTracker.onGeckoHistoryChanged(historyList.currentIndex, historyList.size)
         val historyCurrentUrl =
           historyList.getOrNull(historyList.currentIndex)?.uri?.trim().orEmpty()
+        val previousUrl = _state.value.url
+        val shouldSyncUrl =
+          !_state.value.isLoading &&
+            historyCurrentUrl.isNotEmpty() &&
+            !historyCurrentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
+            historyCurrentUrl != previousUrl
+        if (shouldSyncUrl) {
+          historyTracker.recordNavigation(previousUrl, historyCurrentUrl)
+        }
         updateState { current ->
-          val resolvedUrl =
-            if (historyCurrentUrl.isNotEmpty() &&
-              !historyCurrentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
-              historyCurrentUrl != current.url
-            ) {
-              recordNavigationUrl(current.url, historyCurrentUrl)
-              historyCurrentUrl
-            } else {
-              current.url
-            }
           current.copy(
-            url = resolvedUrl,
+            url = if (shouldSyncUrl) historyCurrentUrl else current.url,
             canGoBack = effectiveCanGoBack(),
             canGoForward = effectiveCanGoForward(),
             isSessionOpen = session.isOpen || current.isSessionOpen,
@@ -245,16 +215,18 @@ class GeckoTabSessionController(
         val nextUrl = url?.trim().orEmpty()
         val isBlankTarget = nextUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true)
         if (isBlankTarget) cancelLoadingTimers()
+        val previousUrl = _state.value.url
+        val urlChanged = nextUrl.isNotEmpty() && nextUrl != previousUrl
+        if (urlChanged) {
+          historyTracker.recordNavigation(previousUrl, nextUrl)
+          blockedTrackerCount = 0
+          lastEmittedBlockedCount = 0
+          lastBlockedEmitMillis = 0L
+          navigationIdCounter += 1L
+          cancelTranslationTimer()
+        }
         updateState { current ->
           val changed = nextUrl.isNotEmpty() && nextUrl != current.url
-          if (changed) {
-            recordNavigationUrl(current.url, nextUrl)
-            blockedTrackerCount = 0
-            lastEmittedBlockedCount = 0
-            lastBlockedEmitMillis = 0L
-            navigationIdCounter += 1L
-            cancelTranslationTimer()
-          }
           val shouldClearError =
             current.error != null &&
               nextUrl.isNotEmpty() &&
@@ -287,7 +259,7 @@ class GeckoTabSessionController(
 
       override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
         if (closed) return
-        geckoCanGoBack = canGoBack
+        historyTracker.onGeckoCanGoBackChanged(canGoBack)
         updateState {
           it.copy(
             canGoBack = effectiveCanGoBack(),
@@ -298,7 +270,7 @@ class GeckoTabSessionController(
 
       override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
         if (closed) return
-        geckoCanGoForward = canGoForward
+        historyTracker.onGeckoCanGoForwardChanged(canGoForward)
         updateState {
           it.copy(
             canGoForward = effectiveCanGoForward(),
@@ -764,6 +736,10 @@ class GeckoTabSessionController(
   }
 
   override fun loadUri(uri: String) {
+    loadUriInternal(uri, recordHistory = true)
+  }
+
+  private fun loadUriInternal(uri: String, recordHistory: Boolean) {
     if (closed) return
     val trimmed = uri.trim()
     if (UrlInputParser.isExternalAppScheme(trimmed)) {
@@ -792,8 +768,8 @@ class GeckoTabSessionController(
     lastEmittedProgress = 5
     scheduleLoadingWatchdog()
     val previousUrl = _state.value.url
-    if (previousUrl != trimmed) {
-      recordNavigationUrl(previousUrl, trimmed)
+    if (recordHistory && previousUrl != trimmed) {
+      historyTracker.recordNavigation(previousUrl, trimmed)
     }
     updateState {
       it.copy(
@@ -812,56 +788,46 @@ class GeckoTabSessionController(
   override fun goBack() {
     if (closed) return
     val activeSession = session
-    if (geckoCanGoBack && activeSession != null && activeSession.isOpen) {
-      val currentUrl = _state.value.url.trim()
-      if (internalBackStack.lastOrNull() == currentUrl) {
-        internalBackStack.removeLast()
+    when (val plan = historyTracker.planGoBack(_state.value.url)) {
+      TabHistoryTracker.GoBackPlan.UseNative -> {
+        if (activeSession != null && activeSession.isOpen) {
+          updateState {
+            it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
+          }
+          activeSession.goBack()
+        }
       }
-      isInternalHistoryNavigation = true
-      activeSession.goBack()
-      return
-    }
-    if (internalBackStack.isNotEmpty()) {
-      val currentUrl = _state.value.url.trim()
-      val targetUrl = internalBackStack.removeLast()
-      if (currentUrl.isNotEmpty() &&
-        !currentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
-        currentUrl != targetUrl
-      ) {
-        internalForwardStack.addLast(currentUrl)
+      is TabHistoryTracker.GoBackPlan.LoadFallback -> {
+        loadUriInternal(plan.targetUrl, recordHistory = false)
       }
-      isInternalHistoryNavigation = true
-      loadUri(targetUrl)
-      return
-    }
-    if (activeSession != null && activeSession.isOpen) {
-      activeSession.goBack()
+      TabHistoryTracker.GoBackPlan.None -> {
+        updateState {
+          it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
+        }
+      }
     }
   }
 
   override fun goForward() {
     if (closed) return
     val activeSession = session
-    if (geckoCanGoForward && activeSession != null && activeSession.isOpen) {
-      isInternalHistoryNavigation = true
-      activeSession.goForward()
-      return
-    }
-    if (internalForwardStack.isNotEmpty()) {
-      val currentUrl = _state.value.url.trim()
-      val targetUrl = internalForwardStack.removeLast()
-      if (currentUrl.isNotEmpty() &&
-        !currentUrl.equals(UrlInputParser.ABOUT_BLANK, ignoreCase = true) &&
-        currentUrl != targetUrl
-      ) {
-        internalBackStack.addLast(currentUrl)
+    when (val plan = historyTracker.planGoForward(_state.value.url)) {
+      TabHistoryTracker.GoForwardPlan.UseNative -> {
+        if (activeSession != null && activeSession.isOpen) {
+          updateState {
+            it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
+          }
+          activeSession.goForward()
+        }
       }
-      isInternalHistoryNavigation = true
-      loadUri(targetUrl)
-      return
-    }
-    if (activeSession != null && activeSession.isOpen) {
-      activeSession.goForward()
+      is TabHistoryTracker.GoForwardPlan.LoadFallback -> {
+        loadUriInternal(plan.targetUrl, recordHistory = false)
+      }
+      TabHistoryTracker.GoForwardPlan.None -> {
+        updateState {
+          it.copy(canGoBack = effectiveCanGoBack(), canGoForward = effectiveCanGoForward())
+        }
+      }
     }
   }
 
@@ -1192,10 +1158,7 @@ class GeckoTabSessionController(
     closed = true
     cancelLoadingTimers()
     cancelTranslationTimer()
-    geckoCanGoBack = false
-    geckoCanGoForward = false
-    internalBackStack.clear()
-    internalForwardStack.clear()
+    historyTracker.clear()
     latestSessionState = null
     pendingSerializedState = null
     disposeCurrentSession()

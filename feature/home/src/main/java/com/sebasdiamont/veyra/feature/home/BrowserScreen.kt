@@ -370,36 +370,59 @@ fun BrowserScreen(
   val latestOnNavigateHome by rememberUpdatedState(onNavigateHome)
 
   BackHandler(enabled = true) {
-    when {
-      latestShowTutorial -> {
+    val action =
+      resolveBrowserBackAction(
+        BrowserBackSnapshot(
+          showTutorial = latestShowTutorial,
+          isEditMode = latestIsEditMode,
+          hasContextMenu = latestContextMenu != null,
+          hasTextSelection = latestTextSelection != null,
+          hasPermissionPrompt = latestPermissionPrompt != null,
+          hasDuplicateDownloadPrompt = latestDupDownload != null,
+          hasExtensionInstallPrompt = latestExtPrompt != null,
+          hasExtensionPopup = latestExtPopup != null,
+          showOverflowMenu = latestShowOverflowMenu,
+          showTabsSheet = latestShowTabsSheet,
+          showBookmarksSheet = latestShowBookmarksSheet,
+          showExtensionsSheet = latestShowExtensionsSheet,
+          showSecurityDialog = latestShowSecurityDialog,
+          showTranslationBar = latestShowTranslationBar,
+          isReaderOpen = latestReaderOpen,
+          showFindBar = latestShowFindBar,
+          isOmniboxFocused = latestOmniboxFocused,
+          canGoBackInTabOrStack = latestCanGoBack,
+        )
+      )
+    when (action) {
+      BrowserBackAction.DISMISS_TUTORIAL -> {
         editState.showTutorial = false
         latestOnMarkTutorialSeen()
       }
-      latestIsEditMode -> editState.exitEditMode()
-      latestContextMenu != null -> latestOnDismissContextMenu()
-      latestTextSelection != null -> latestOnDismissTextSelection()
-      latestPermissionPrompt != null -> latestOnAnswerPermission(false, false)
-      latestDupDownload != null -> latestOnDismissDupDownload()
-      latestExtPrompt != null -> latestOnAnswerExtPrompt(false, false)
-      latestExtPopup != null -> latestOnDismissExtPopup()
-      latestShowOverflowMenu -> showOverflowMenu = false
-      latestShowTabsSheet -> showTabsSheet = false
-      latestShowBookmarksSheet -> showBookmarksSheet = false
-      latestShowExtensionsSheet -> showExtensionsSheet = false
-      latestShowSecurityDialog -> showSecurityDialog = false
-      latestShowTranslationBar -> showTranslationBar = false
-      latestReaderOpen -> latestOnCloseReaderMode()
-      latestShowFindBar -> {
+      BrowserBackAction.EXIT_EDIT_MODE -> editState.exitEditMode()
+      BrowserBackAction.DISMISS_CONTEXT_MENU -> latestOnDismissContextMenu()
+      BrowserBackAction.DISMISS_TEXT_SELECTION -> latestOnDismissTextSelection()
+      BrowserBackAction.DISMISS_PERMISSION_PROMPT -> latestOnAnswerPermission(false, false)
+      BrowserBackAction.DISMISS_DUPLICATE_DOWNLOAD -> latestOnDismissDupDownload()
+      BrowserBackAction.DISMISS_EXTENSION_PROMPT -> latestOnAnswerExtPrompt(false, false)
+      BrowserBackAction.DISMISS_EXTENSION_POPUP -> latestOnDismissExtPopup()
+      BrowserBackAction.DISMISS_OVERFLOW_MENU -> showOverflowMenu = false
+      BrowserBackAction.DISMISS_TABS_SHEET -> showTabsSheet = false
+      BrowserBackAction.DISMISS_BOOKMARKS_SHEET -> showBookmarksSheet = false
+      BrowserBackAction.DISMISS_EXTENSIONS_SHEET -> showExtensionsSheet = false
+      BrowserBackAction.DISMISS_SECURITY_DIALOG -> showSecurityDialog = false
+      BrowserBackAction.DISMISS_TRANSLATION_BAR -> showTranslationBar = false
+      BrowserBackAction.CLOSE_READER -> latestOnCloseReaderMode()
+      BrowserBackAction.CLOSE_FIND_BAR -> {
         showFindBar = false
         latestOnClearFindInPage()
       }
-      latestOmniboxFocused -> {
+      BrowserBackAction.UNFOCUS_OMNIBOX -> {
         isOmniboxFocused = false
         latestOnOmniboxQueryChange("")
         focusManager.clearFocus()
       }
-      latestCanGoBack -> latestOnGoBack()
-      else -> latestOnNavigateHome()
+      BrowserBackAction.GO_BACK_IN_TAB_OR_STACK -> latestOnGoBack()
+      BrowserBackAction.NAVIGATE_HOME -> latestOnNavigateHome()
     }
   }
 
@@ -1036,6 +1059,7 @@ fun BrowserScreen(
         onDeleteGroup = onDeleteGroup,
         onMoveTabToGroup = onMoveTabToGroup,
         onDismiss = { showTabsSheet = false },
+        backHandlerEnabled = showTabsSheet && !editState.isEditMode,
       )
     }
   }

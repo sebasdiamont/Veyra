@@ -127,8 +127,9 @@ fun BrowserTabsOverviewSheet(
   onDeleteGroup: (TabGroupId) -> Unit,
   onMoveTabToGroup: (BrowserTabId, TabGroupId?) -> Unit,
   onDismiss: () -> Unit,
+  backHandlerEnabled: Boolean = true,
 ) {
-  BackHandler(onBack = onDismiss)
+  BackHandler(enabled = backHandlerEnabled, onBack = onDismiss)
 
   val isDark = VeyraTheme.extendedColors.isDark
   val initialSegment =

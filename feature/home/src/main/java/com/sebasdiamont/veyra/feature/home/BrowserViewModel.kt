@@ -312,6 +312,7 @@ class BrowserViewModel(
           BrowserUiState(
             tabs = sessionManager.snapshot.value.tabs,
             activeTabId = sessionManager.snapshot.value.activeTabId,
+            hasPreviousTabInStack = sessionManager.snapshot.value.hasPreviousTabInStack,
             activeOwnerUid = authSessionProvider.sessionState.value.activeOwnerUid,
           ),
       )
