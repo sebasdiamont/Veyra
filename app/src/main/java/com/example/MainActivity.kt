@@ -167,6 +167,8 @@ class MainActivity : ComponentActivity() {
             onOpenBackgroundTab = { url -> browserViewModel.openNewTab(initialUrl = url, select = false) },
             onSelectTab = browserViewModel::selectTab,
             onCloseTab = browserViewModel::closeTab,
+            onCloseCurrentTab = browserViewModel::closeCurrentTab,
+            onDuplicateCurrentTab = browserViewModel::duplicateCurrentTab,
             onCloseOtherTabs = { id -> browserViewModel.closeOtherTabs(id) },
             onCloseAllTabs = browserViewModel::closeAllTabs,
             onCloseAllPrivateTabs = browserViewModel::closeAllPrivateTabs,
@@ -201,6 +203,22 @@ class MainActivity : ComponentActivity() {
                   readerFontSizeSp = fontSize ?: current.readerFontSizeSp,
                   readerWidthDp = width ?: current.readerWidthDp,
                   readerTheme = theme ?: current.readerTheme,
+                )
+              }
+            },
+            onToggleThemeLightDark = browserViewModel::toggleThemeLightDark,
+            onMoveShortcut = browserViewModel::moveShortcutInLayout,
+            onAddShortcut = browserViewModel::addShortcutToLayout,
+            onRemoveShortcut = browserViewModel::removeShortcutFromLayout,
+            onReorderMenuShortcuts = browserViewModel::reorderMenuShortcuts,
+            onResetToolbarToFactory = browserViewModel::resetToolbarLayoutToFactory,
+            onMarkToolbarTutorialSeen = browserViewModel::markToolbarEditTutorialSeen,
+            onUpdateTabSwitcherPrefs = { cols, showSearch, controlsBottom ->
+              browserViewModel.updatePreferences { current ->
+                current.copy(
+                  tabGridColumns = cols ?: current.tabGridColumns,
+                  showTabSearchBar = showSearch ?: current.showTabSearchBar,
+                  tabSwitcherControlsBottom = controlsBottom ?: current.tabSwitcherControlsBottom,
                 )
               }
             },

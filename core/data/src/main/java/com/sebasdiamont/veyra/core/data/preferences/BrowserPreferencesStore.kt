@@ -45,6 +45,100 @@ enum class ToolbarLayoutMode(val label: String) {
   TOP_ONLY("Solo arriba"),
 }
 
+enum class ToolbarZone(val label: String) {
+  TOP("Barra superior"),
+  BOTTOM("Barra inferior"),
+  MENU("Menú (⋮)"),
+}
+
+enum class BrowserShortcutId(
+  val label: String,
+  val shortLabel: String,
+  val isRequired: Boolean = false,
+  val allowsMenu: Boolean = true,
+  val isStructural: Boolean = false,
+) {
+  OMNIBOX("Barra de búsqueda", "Buscador", isRequired = true, allowsMenu = false, isStructural = true),
+  OVERFLOW_MENU("Botón de menú (⋮)", "Menú", isRequired = true, allowsMenu = false, isStructural = true),
+  BACK("Atrás", "Atrás"),
+  FORWARD("Adelante", "Adelante"),
+  RELOAD_STOP("Recargar / Detener", "Recargar"),
+  HOME("Inicio", "Inicio"),
+  TABS("Pestañas", "Pestañas"),
+  BOOKMARKS("Marcadores", "Marcadores"),
+  ADD_BOOKMARK("Guardar marcador", "Favorito"),
+  EXTENSIONS("Extensiones", "Ext."),
+  NEW_TAB("Nueva pestaña", "+ Pestaña"),
+  NEW_PRIVATE_TAB("Nueva pestaña privada", "Privada"),
+  CLOSE_TAB("Cerrar pestaña actual", "Cerrar"),
+  REOPEN_TAB("Reabrir pestaña cerrada", "Reabrir"),
+  DUPLICATE_TAB("Duplicar pestaña", "Duplicar"),
+  SHARE("Compartir página", "Compartir"),
+  COPY_URL("Copiar dirección", "Copiar"),
+  FIND_IN_PAGE("Buscar en la página", "Buscar"),
+  DESKTOP_MODE("Vista de escritorio", "Escritorio"),
+  READER_MODE("Modo lector", "Lector"),
+  TRANSLATE("Traducir página", "Traducir"),
+  SAVE_READING_LIST("Lista de lectura", "Lectura"),
+  LIBRARY("Historial y biblioteca", "Historial"),
+  DOWNLOADS("Descargas", "Descargas"),
+  PRIVACY("Privacidad y seguridad", "Escudo"),
+  SITE_INFO("Certificado y HTTPS", "HTTPS"),
+  CLEAR_SITE_DATA("Limpiar datos del sitio", "Limpiar"),
+  TOGGLE_THEME("Alternar tema", "Tema"),
+  SETTINGS("Ajustes", "Ajustes"),
+  ;
+
+  companion object {
+    const val MAX_BAR_ICONS_WITH_OMNIBOX = 7
+    const val MAX_BAR_ICONS_WITHOUT_OMNIBOX = 8
+
+    val DEFAULT_TOP_BAR: List<BrowserShortcutId> =
+      listOf(HOME, OMNIBOX, EXTENSIONS, OVERFLOW_MENU)
+
+    val DEFAULT_BOTTOM_BAR: List<BrowserShortcutId> =
+      listOf(BACK, FORWARD, RELOAD_STOP, BOOKMARKS, TABS)
+
+    val DEFAULT_MENU_ITEMS: List<BrowserShortcutId> =
+      listOf(
+        NEW_TAB,
+        NEW_PRIVATE_TAB,
+        COPY_URL,
+        SHARE,
+        ADD_BOOKMARK,
+        SAVE_READING_LIST,
+        READER_MODE,
+        TRANSLATE,
+        FIND_IN_PAGE,
+        DESKTOP_MODE,
+        EXTENSIONS,
+        LIBRARY,
+        DOWNLOADS,
+        PRIVACY,
+        SETTINGS,
+      )
+
+    fun encodeList(items: List<BrowserShortcutId>): String =
+      items.joinToString(",") { it.name }
+
+    fun decodeBarList(raw: String?, fallback: List<BrowserShortcutId>): List<BrowserShortcutId> {
+      if (raw == null) return fallback
+      if (raw.isBlank()) return emptyList()
+      return raw.split(",")
+        .mapNotNull { token -> entries.firstOrNull { it.name == token.trim() } }
+        .distinct()
+    }
+
+    fun decodeMenuList(raw: String?): List<BrowserShortcutId> {
+      if (raw == null) return DEFAULT_MENU_ITEMS
+      if (raw.isBlank()) return emptyList()
+      return raw.split(",")
+        .mapNotNull { token -> entries.firstOrNull { it.name == token.trim() && it.allowsMenu } }
+        .distinct()
+    }
+  }
+}
+
 data class BrowserPreferences(
   val searchEngineKey: String = "GOOGLE",
   val customSearchTemplate: String = "",
@@ -71,10 +165,19 @@ data class BrowserPreferences(
   val toolbarLayout: ToolbarLayoutMode = ToolbarLayoutMode.TOP_AND_BOTTOM,
   val autoHideToolbar: Boolean = false,
   val swipeBottomBarSwitchTabs: Boolean = true,
+  val omniboxSwipeSwitchTabs: Boolean = true,
+  val omniboxSwipeDownOpensTabs: Boolean = true,
   val showBarHomeButton: Boolean = true,
   val showBarForwardButton: Boolean = true,
   val showBarBookmarksButton: Boolean = true,
   val showBarExtensionsButton: Boolean = true,
+  val topBarItems: List<BrowserShortcutId> = BrowserShortcutId.DEFAULT_TOP_BAR,
+  val bottomBarItems: List<BrowserShortcutId> = BrowserShortcutId.DEFAULT_BOTTOM_BAR,
+  val menuItems: List<BrowserShortcutId> = BrowserShortcutId.DEFAULT_MENU_ITEMS,
+  val hasSeenToolbarEditTutorial: Boolean = false,
+  val tabGridColumns: Int = 2,
+  val showTabSearchBar: Boolean = true,
+  val tabSwitcherControlsBottom: Boolean = false,
   val showHomeBrandMark: Boolean = true,
   val showHomeQuickActions: Boolean = true,
   val showHomeFavorites: Boolean = true,
@@ -116,7 +219,7 @@ class DataStoreBrowserPreferencesStore(
   override suspend fun update(transform: (BrowserPreferences) -> BrowserPreferences) {
     dataStore.edit { mutable ->
       val current = mutable.toBrowserPreferences()
-      val updated = transform(current)
+      val updated = sanitizeCustomLayout(transform(current))
       mutable[KEY_SEARCH_ENGINE] = updated.searchEngineKey
       mutable[KEY_CUSTOM_SEARCH] = updated.customSearchTemplate
       mutable[KEY_HOME_PAGE] = updated.homePageUrl
@@ -142,10 +245,19 @@ class DataStoreBrowserPreferencesStore(
       mutable[KEY_TOOLBAR_LAYOUT] = updated.toolbarLayout.name
       mutable[KEY_AUTO_HIDE_TOOLBAR] = updated.autoHideToolbar
       mutable[KEY_SWIPE_BOTTOM_BAR_TABS] = updated.swipeBottomBarSwitchTabs
+      mutable[KEY_OMNIBOX_SWIPE_TABS] = updated.omniboxSwipeSwitchTabs
+      mutable[KEY_OMNIBOX_SWIPE_DOWN_TABS] = updated.omniboxSwipeDownOpensTabs
       mutable[KEY_SHOW_BAR_HOME] = updated.showBarHomeButton
       mutable[KEY_SHOW_BAR_FORWARD] = updated.showBarForwardButton
       mutable[KEY_SHOW_BAR_BOOKMARKS] = updated.showBarBookmarksButton
       mutable[KEY_SHOW_BAR_EXTENSIONS] = updated.showBarExtensionsButton
+      mutable[KEY_TOP_BAR_ITEMS] = BrowserShortcutId.encodeList(updated.topBarItems)
+      mutable[KEY_BOTTOM_BAR_ITEMS] = BrowserShortcutId.encodeList(updated.bottomBarItems)
+      mutable[KEY_MENU_ITEMS] = BrowserShortcutId.encodeList(updated.menuItems)
+      mutable[KEY_SEEN_TOOLBAR_EDIT_TUTORIAL] = updated.hasSeenToolbarEditTutorial
+      mutable[KEY_TAB_GRID_COLUMNS] = updated.tabGridColumns.coerceIn(2, 3)
+      mutable[KEY_SHOW_TAB_SEARCH] = updated.showTabSearchBar
+      mutable[KEY_TAB_CONTROLS_BOTTOM] = updated.tabSwitcherControlsBottom
       mutable[KEY_SHOW_HOME_BRAND] = updated.showHomeBrandMark
       mutable[KEY_SHOW_HOME_ACTIONS] = updated.showHomeQuickActions
       mutable[KEY_SHOW_HOME_FAVORITES] = updated.showHomeFavorites
@@ -161,62 +273,162 @@ class DataStoreBrowserPreferencesStore(
     }
   }
 
-  private fun Preferences.toBrowserPreferences(): BrowserPreferences =
-    BrowserPreferences(
-      searchEngineKey = this[KEY_SEARCH_ENGINE] ?: "GOOGLE",
-      customSearchTemplate = this[KEY_CUSTOM_SEARCH] ?: "",
-      homePageUrl = this[KEY_HOME_PAGE] ?: "",
-      startupBehavior =
-        this[KEY_STARTUP_BEHAVIOR]?.let { raw ->
-          StartupBehavior.entries.firstOrNull { it.name == raw }
-        } ?: StartupBehavior.RESTORE_SESSION,
-      restoreTabsOnStart = this[KEY_RESTORE_TABS] ?: true,
-      searchSuggestionsEnabled = this[KEY_SEARCH_SUGGESTIONS] ?: true,
-      historySuggestionsEnabled = this[KEY_HISTORY_SUGGESTIONS] ?: true,
-      linkOpenBehavior =
-        this[KEY_LINK_BEHAVIOR]?.let { raw ->
-          LinkOpenBehavior.entries.firstOrNull { it.name == raw }
-        } ?: LinkOpenBehavior.CURRENT_TAB,
-      openExternalLinksInVeyra = this[KEY_EXTERNAL_LINKS_VEYRA] ?: true,
-      warnDuplicateDownloads = this[KEY_WARN_DUP_DOWNLOADS] ?: true,
-      trackingProtectionMode = this[KEY_TRACKING_MODE] ?: "STANDARD",
-      blockPopups = this[KEY_BLOCK_POPUPS] ?: true,
-      defaultCameraPolicy = parsePolicy(this[KEY_PERM_CAMERA]),
-      defaultMicPolicy = parsePolicy(this[KEY_PERM_MIC]),
-      defaultLocationPolicy = parsePolicy(this[KEY_PERM_LOCATION]),
-      defaultNotificationPolicy = parsePolicy(this[KEY_PERM_NOTIFICATIONS]),
-      themeModeKey = this[KEY_THEME_MODE] ?: "SYSTEM",
-      accentColorKey = this[KEY_ACCENT_COLOR] ?: "PURPLE",
-      amoledBlack = this[KEY_AMOLED_BLACK] ?: false,
-      surfaceStyleKey = this[KEY_SURFACE_STYLE] ?: "HAIRLINE",
-      cornerStyleKey = this[KEY_CORNER_STYLE] ?: "BALANCED",
-      compactMode = this[KEY_COMPACT_MODE] ?: false,
-      toolbarLayout =
-        this[KEY_TOOLBAR_LAYOUT]?.let { raw ->
-          ToolbarLayoutMode.entries.firstOrNull { it.name == raw }
-        } ?: ToolbarLayoutMode.TOP_AND_BOTTOM,
-      autoHideToolbar = this[KEY_AUTO_HIDE_TOOLBAR] ?: false,
-      swipeBottomBarSwitchTabs = this[KEY_SWIPE_BOTTOM_BAR_TABS] ?: true,
-      showBarHomeButton = this[KEY_SHOW_BAR_HOME] ?: true,
-      showBarForwardButton = this[KEY_SHOW_BAR_FORWARD] ?: true,
-      showBarBookmarksButton = this[KEY_SHOW_BAR_BOOKMARKS] ?: true,
-      showBarExtensionsButton = this[KEY_SHOW_BAR_EXTENSIONS] ?: true,
-      showHomeBrandMark = this[KEY_SHOW_HOME_BRAND] ?: true,
-      showHomeQuickActions = this[KEY_SHOW_HOME_ACTIONS] ?: true,
-      showHomeFavorites = this[KEY_SHOW_HOME_FAVORITES] ?: true,
-      homeWallpaperPath = this[KEY_HOME_WALLPAPER_PATH] ?: "",
-      homeWallpaperDim = (this[KEY_HOME_WALLPAPER_DIM] ?: 0.45f).coerceIn(0f, 0.85f),
-      extensionsDeveloperMode = this[KEY_EXTENSIONS_DEV_MODE] ?: false,
-      animationsEnabled = this[KEY_ANIMATIONS] ?: true,
-      uiFontScale = (this[KEY_UI_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
-      readerFontSizeSp = (this[KEY_READER_FONT_SIZE] ?: 18).coerceIn(13, 28),
-      readerWidthDp = (this[KEY_READER_WIDTH] ?: 620).coerceIn(320, 820),
-      readerTheme =
-        this[KEY_READER_THEME]?.let { raw ->
-          ReaderThemeMode.entries.firstOrNull { it.name == raw }
-        } ?: ReaderThemeMode.DARK,
-      translationTargetLang = this[KEY_TRANSLATION_LANG] ?: "es",
+  private fun sanitizeCustomLayout(prefs: BrowserPreferences): BrowserPreferences {
+    var top = prefs.topBarItems.distinct()
+    var bottom = prefs.bottomBarItems.distinct()
+    // Ensure OMNIBOX exists in exactly one bar (prefer existing bar, fallback to top)
+    val inTop = BrowserShortcutId.OMNIBOX in top
+    val inBottom = BrowserShortcutId.OMNIBOX in bottom
+    if (inTop && inBottom) {
+      bottom = bottom.filterNot { it == BrowserShortcutId.OMNIBOX }
+    } else if (!inTop && !inBottom) {
+      top = listOf(BrowserShortcutId.OMNIBOX) + top
+    }
+    // Ensure OVERFLOW_MENU exists in at least one bar
+    val menuInTop = BrowserShortcutId.OVERFLOW_MENU in top
+    val menuInBottom = BrowserShortcutId.OVERFLOW_MENU in bottom
+    if (menuInTop && menuInBottom) {
+      bottom = bottom.filterNot { it == BrowserShortcutId.OVERFLOW_MENU }
+    } else if (!menuInTop && !menuInBottom) {
+      if (BrowserShortcutId.OMNIBOX in top) {
+        top = top + BrowserShortcutId.OVERFLOW_MENU
+      } else {
+        bottom = bottom + BrowserShortcutId.OVERFLOW_MENU
+      }
+    }
+    val menu = prefs.menuItems.filter { it.allowsMenu }.distinct()
+    return prefs.copy(
+      topBarItems = top,
+      bottomBarItems = bottom,
+      menuItems = menu,
+      tabGridColumns = prefs.tabGridColumns.coerceIn(2, 3),
     )
+  }
+
+  private fun Preferences.toBrowserPreferences(): BrowserPreferences {
+    val showHome = this[KEY_SHOW_BAR_HOME] ?: true
+    val showForward = this[KEY_SHOW_BAR_FORWARD] ?: true
+    val showBookmarks = this[KEY_SHOW_BAR_BOOKMARKS] ?: true
+    val showExtensions = this[KEY_SHOW_BAR_EXTENSIONS] ?: true
+    val layout =
+      this[KEY_TOOLBAR_LAYOUT]?.let { raw ->
+        ToolbarLayoutMode.entries.firstOrNull { it.name == raw }
+      } ?: ToolbarLayoutMode.TOP_AND_BOTTOM
+
+    // Migrate legacy flags seamlessly if custom bar keys haven't been written yet
+    val defaultTop =
+      if (this[KEY_TOP_BAR_ITEMS] == null) {
+        when (layout) {
+          ToolbarLayoutMode.TOP_AND_BOTTOM ->
+            buildList {
+              if (showHome) add(BrowserShortcutId.HOME)
+              add(BrowserShortcutId.OMNIBOX)
+              if (showExtensions) add(BrowserShortcutId.EXTENSIONS)
+              add(BrowserShortcutId.OVERFLOW_MENU)
+            }
+          ToolbarLayoutMode.BOTTOM_UNIFIED -> emptyList()
+          ToolbarLayoutMode.TOP_ONLY ->
+            buildList {
+              add(BrowserShortcutId.BACK)
+              add(BrowserShortcutId.OMNIBOX)
+              if (showExtensions) add(BrowserShortcutId.EXTENSIONS)
+              add(BrowserShortcutId.TABS)
+              add(BrowserShortcutId.OVERFLOW_MENU)
+            }
+        }
+      } else {
+        BrowserShortcutId.decodeBarList(this[KEY_TOP_BAR_ITEMS], BrowserShortcutId.DEFAULT_TOP_BAR)
+      }
+
+    val defaultBottom =
+      if (this[KEY_BOTTOM_BAR_ITEMS] == null) {
+        when (layout) {
+          ToolbarLayoutMode.TOP_AND_BOTTOM ->
+            buildList {
+              add(BrowserShortcutId.BACK)
+              if (showForward) add(BrowserShortcutId.FORWARD)
+              add(BrowserShortcutId.RELOAD_STOP)
+              if (showBookmarks) add(BrowserShortcutId.BOOKMARKS)
+              add(BrowserShortcutId.TABS)
+            }
+          ToolbarLayoutMode.BOTTOM_UNIFIED ->
+            buildList {
+              add(BrowserShortcutId.BACK)
+              add(BrowserShortcutId.OMNIBOX)
+              if (showExtensions) add(BrowserShortcutId.EXTENSIONS)
+              add(BrowserShortcutId.TABS)
+              add(BrowserShortcutId.OVERFLOW_MENU)
+            }
+          ToolbarLayoutMode.TOP_ONLY -> emptyList()
+        }
+      } else {
+        BrowserShortcutId.decodeBarList(this[KEY_BOTTOM_BAR_ITEMS], BrowserShortcutId.DEFAULT_BOTTOM_BAR)
+      }
+
+    return sanitizeCustomLayout(
+      BrowserPreferences(
+        searchEngineKey = this[KEY_SEARCH_ENGINE] ?: "GOOGLE",
+        customSearchTemplate = this[KEY_CUSTOM_SEARCH] ?: "",
+        homePageUrl = this[KEY_HOME_PAGE] ?: "",
+        startupBehavior =
+          this[KEY_STARTUP_BEHAVIOR]?.let { raw ->
+            StartupBehavior.entries.firstOrNull { it.name == raw }
+          } ?: StartupBehavior.RESTORE_SESSION,
+        restoreTabsOnStart = this[KEY_RESTORE_TABS] ?: true,
+        searchSuggestionsEnabled = this[KEY_SEARCH_SUGGESTIONS] ?: true,
+        historySuggestionsEnabled = this[KEY_HISTORY_SUGGESTIONS] ?: true,
+        linkOpenBehavior =
+          this[KEY_LINK_BEHAVIOR]?.let { raw ->
+            LinkOpenBehavior.entries.firstOrNull { it.name == raw }
+          } ?: LinkOpenBehavior.CURRENT_TAB,
+        openExternalLinksInVeyra = this[KEY_EXTERNAL_LINKS_VEYRA] ?: true,
+        warnDuplicateDownloads = this[KEY_WARN_DUP_DOWNLOADS] ?: true,
+        trackingProtectionMode = this[KEY_TRACKING_MODE] ?: "STANDARD",
+        blockPopups = this[KEY_BLOCK_POPUPS] ?: true,
+        defaultCameraPolicy = parsePolicy(this[KEY_PERM_CAMERA]),
+        defaultMicPolicy = parsePolicy(this[KEY_PERM_MIC]),
+        defaultLocationPolicy = parsePolicy(this[KEY_PERM_LOCATION]),
+        defaultNotificationPolicy = parsePolicy(this[KEY_PERM_NOTIFICATIONS]),
+        themeModeKey = this[KEY_THEME_MODE] ?: "SYSTEM",
+        accentColorKey = this[KEY_ACCENT_COLOR] ?: "PURPLE",
+        amoledBlack = this[KEY_AMOLED_BLACK] ?: false,
+        surfaceStyleKey = this[KEY_SURFACE_STYLE] ?: "HAIRLINE",
+        cornerStyleKey = this[KEY_CORNER_STYLE] ?: "BALANCED",
+        compactMode = this[KEY_COMPACT_MODE] ?: false,
+        toolbarLayout = layout,
+        autoHideToolbar = this[KEY_AUTO_HIDE_TOOLBAR] ?: false,
+        swipeBottomBarSwitchTabs = this[KEY_SWIPE_BOTTOM_BAR_TABS] ?: true,
+        omniboxSwipeSwitchTabs = this[KEY_OMNIBOX_SWIPE_TABS] ?: true,
+        omniboxSwipeDownOpensTabs = this[KEY_OMNIBOX_SWIPE_DOWN_TABS] ?: true,
+        showBarHomeButton = showHome,
+        showBarForwardButton = showForward,
+        showBarBookmarksButton = showBookmarks,
+        showBarExtensionsButton = showExtensions,
+        topBarItems = defaultTop,
+        bottomBarItems = defaultBottom,
+        menuItems = BrowserShortcutId.decodeMenuList(this[KEY_MENU_ITEMS]),
+        hasSeenToolbarEditTutorial = this[KEY_SEEN_TOOLBAR_EDIT_TUTORIAL] ?: false,
+        tabGridColumns = (this[KEY_TAB_GRID_COLUMNS] ?: 2).coerceIn(2, 3),
+        showTabSearchBar = this[KEY_SHOW_TAB_SEARCH] ?: true,
+        tabSwitcherControlsBottom = this[KEY_TAB_CONTROLS_BOTTOM] ?: false,
+        showHomeBrandMark = this[KEY_SHOW_HOME_BRAND] ?: true,
+        showHomeQuickActions = this[KEY_SHOW_HOME_ACTIONS] ?: true,
+        showHomeFavorites = this[KEY_SHOW_HOME_FAVORITES] ?: true,
+        homeWallpaperPath = this[KEY_HOME_WALLPAPER_PATH] ?: "",
+        homeWallpaperDim = (this[KEY_HOME_WALLPAPER_DIM] ?: 0.45f).coerceIn(0f, 0.85f),
+        extensionsDeveloperMode = this[KEY_EXTENSIONS_DEV_MODE] ?: false,
+        animationsEnabled = this[KEY_ANIMATIONS] ?: true,
+        uiFontScale = (this[KEY_UI_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.3f),
+        readerFontSizeSp = (this[KEY_READER_FONT_SIZE] ?: 18).coerceIn(13, 28),
+        readerWidthDp = (this[KEY_READER_WIDTH] ?: 620).coerceIn(320, 820),
+        readerTheme =
+          this[KEY_READER_THEME]?.let { raw ->
+            ReaderThemeMode.entries.firstOrNull { it.name == raw }
+          } ?: ReaderThemeMode.DARK,
+        translationTargetLang = this[KEY_TRANSLATION_LANG] ?: "es",
+      )
+    )
+  }
 
   private fun parsePolicy(raw: String?): DefaultPermissionPolicy =
     raw?.let { name -> DefaultPermissionPolicy.entries.firstOrNull { it.name == name } }
@@ -248,10 +460,19 @@ class DataStoreBrowserPreferencesStore(
     private val KEY_TOOLBAR_LAYOUT = stringPreferencesKey("toolbar_layout")
     private val KEY_AUTO_HIDE_TOOLBAR = booleanPreferencesKey("auto_hide_toolbar")
     private val KEY_SWIPE_BOTTOM_BAR_TABS = booleanPreferencesKey("swipe_bottom_bar_switch_tabs")
+    private val KEY_OMNIBOX_SWIPE_TABS = booleanPreferencesKey("omnibox_swipe_switch_tabs")
+    private val KEY_OMNIBOX_SWIPE_DOWN_TABS = booleanPreferencesKey("omnibox_swipe_down_opens_tabs")
     private val KEY_SHOW_BAR_HOME = booleanPreferencesKey("show_bar_home_button")
     private val KEY_SHOW_BAR_FORWARD = booleanPreferencesKey("show_bar_forward_button")
     private val KEY_SHOW_BAR_BOOKMARKS = booleanPreferencesKey("show_bar_bookmarks_button")
     private val KEY_SHOW_BAR_EXTENSIONS = booleanPreferencesKey("show_bar_extensions_button")
+    private val KEY_TOP_BAR_ITEMS = stringPreferencesKey("top_bar_items")
+    private val KEY_BOTTOM_BAR_ITEMS = stringPreferencesKey("bottom_bar_items")
+    private val KEY_MENU_ITEMS = stringPreferencesKey("menu_items")
+    private val KEY_SEEN_TOOLBAR_EDIT_TUTORIAL = booleanPreferencesKey("has_seen_toolbar_edit_tutorial")
+    private val KEY_TAB_GRID_COLUMNS = intPreferencesKey("tab_grid_columns")
+    private val KEY_SHOW_TAB_SEARCH = booleanPreferencesKey("show_tab_search_bar")
+    private val KEY_TAB_CONTROLS_BOTTOM = booleanPreferencesKey("tab_switcher_controls_bottom")
     private val KEY_SHOW_HOME_BRAND = booleanPreferencesKey("show_home_brand_mark")
     private val KEY_SHOW_HOME_ACTIONS = booleanPreferencesKey("show_home_quick_actions")
     private val KEY_SHOW_HOME_FAVORITES = booleanPreferencesKey("show_home_favorites")

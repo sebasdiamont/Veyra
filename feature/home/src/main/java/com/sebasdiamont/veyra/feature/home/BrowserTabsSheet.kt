@@ -110,6 +110,10 @@ fun BrowserTabsOverviewSheet(
   groups: List<TabGroup>,
   canRestoreClosedTab: Boolean,
   thumbnailsVersion: Long = 0L,
+  gridColumns: Int = 2,
+  showSearchBar: Boolean = true,
+  controlsAtBottom: Boolean = false,
+  onUpdateTabViewPrefs: (columns: Int?, showSearch: Boolean?, controlsBottom: Boolean?) -> Unit = { _, _, _ -> },
   thumbnailProvider: (BrowserTabId) -> Bitmap?,
   onSelectTab: (BrowserTabId) -> Unit,
   onCloseTab: (BrowserTabId) -> Unit,
@@ -179,6 +183,211 @@ fun BrowserTabsOverviewSheet(
   val mutedContent =
     if (isPrivateView || isDark) Color(0xFFB4AAC6) else MaterialTheme.colorScheme.onSurfaceVariant
 
+  val tabsHeaderControls: @Composable () -> Unit = {
+    // Chrome-style header bar: [ + ]    [ (count) | (grid) | (incognito) ]    [ ⋮ ]
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 10.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      // Left rounded-square "+" button
+      Surface(
+        onClick = {
+          val targetGroup = if (segment == TabSwitcherSegment.GROUPS) selectedGroupFilter else null
+          onNewTab(isPrivateView, targetGroup)
+        },
+        shape = RoundedCornerShape(14.dp),
+        color = if (isPrivateView) Color(0xFFCEBBFF) else MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(48.dp).testTag("tabs_overview_new_button"),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = if (isPrivateView) "Nueva pestaña privada" else "Nueva pestaña",
+            tint =
+              if (isPrivateView) Color(0xFF22133F)
+              else MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+      }
+
+      // Minimalist pill switcher
+      Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Transparent,
+        modifier =
+          Modifier.veyraMinimalSurface(
+            cornerRadius = 20.dp,
+            containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+          ),
+      ) {
+        Row(
+          modifier = Modifier.padding(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          ChromeSwitcherSegmentButton(
+            selected = segment == TabSwitcherSegment.NORMAL,
+            selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
+            onClick = { segment = TabSwitcherSegment.NORMAL },
+            contentDescription = "Pestañas normales ($normalCount)",
+            modifier = Modifier.testTag("tabs_segment_normal"),
+          ) {
+            Surface(
+              modifier = Modifier.size(20.dp),
+              shape = RoundedCornerShape(6.dp),
+              color = Color.Transparent,
+              border =
+                BorderStroke(
+                  width = 1.6.dp,
+                  color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
+                ),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Text(
+                  text = normalCount.coerceAtMost(99).toString(),
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
+                )
+              }
+            }
+          }
+
+          ChromeSwitcherSegmentButton(
+            selected = segment == TabSwitcherSegment.GROUPS,
+            selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
+            onClick = { segment = TabSwitcherSegment.GROUPS },
+            contentDescription = "Grupos de pestañas",
+            modifier = Modifier.testTag("tabs_segment_groups"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.GridView,
+              contentDescription = null,
+              tint = if (segment == TabSwitcherSegment.GROUPS) controlContent else mutedContent,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          ChromeSwitcherSegmentButton(
+            selected = segment == TabSwitcherSegment.PRIVATE,
+            selectedBg = Color(0xFF47366E),
+            onClick = { segment = TabSwitcherSegment.PRIVATE },
+            contentDescription = "Pestañas privadas ($privateCount)",
+            modifier = Modifier.testTag("tabs_segment_private"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.VisibilityOff,
+              contentDescription = null,
+              tint =
+                if (segment == TabSwitcherSegment.PRIVATE) Color(0xFFE7DCFF) else mutedContent,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+
+      // Right overflow menu
+      Box {
+        IconButton(
+          onClick = { showOverflowMenu = true },
+          modifier = Modifier.testTag("tabs_overflow_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.MoreVert,
+            contentDescription = "Más opciones de pestañas",
+            tint = controlContent,
+          )
+        }
+        DropdownMenu(
+          expanded = showOverflowMenu,
+          onDismissRequest = { showOverflowMenu = false },
+        ) {
+          if (!isPrivateView && canRestoreClosedTab) {
+            DropdownMenuItem(
+              text = { Text("Restaurar pestaña cerrada") },
+              leadingIcon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
+              onClick = {
+                showOverflowMenu = false
+                onRestoreClosedTab()
+              },
+              modifier = Modifier.testTag("restore_closed_tab_button"),
+            )
+          }
+          if (!isPrivateView) {
+            DropdownMenuItem(
+              text = { Text("Nuevo grupo de pestañas") },
+              leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+              onClick = {
+                showOverflowMenu = false
+                showCreateGroupDialog = true
+              },
+              modifier = Modifier.testTag("create_tab_group_button"),
+            )
+          }
+          DropdownMenuItem(
+            text = {
+              Text(
+                when {
+                  compactListMode -> "Cuadrícula (2 columnas)"
+                  gridColumns == 2 -> "Cuadrícula (3 columnas)"
+                  else -> "Lista compacta"
+                }
+              )
+            },
+            leadingIcon = { Icon(Icons.Rounded.GridView, contentDescription = null) },
+            onClick = {
+              showOverflowMenu = false
+              when {
+                compactListMode -> {
+                  compactListMode = false
+                  onUpdateTabViewPrefs(2, null, null)
+                }
+                gridColumns == 2 -> {
+                  compactListMode = false
+                  onUpdateTabViewPrefs(3, null, null)
+                }
+                else -> {
+                  compactListMode = true
+                  onUpdateTabViewPrefs(2, null, null)
+                }
+              }
+            },
+          )
+          DropdownMenuItem(
+            text = { Text(if (controlsAtBottom) "Controles arriba" else "Controles abajo") },
+            onClick = {
+              showOverflowMenu = false
+              onUpdateTabViewPrefs(null, null, !controlsAtBottom)
+            },
+          )
+          DropdownMenuItem(
+            text = { Text(if (showSearchBar) "Ocultar buscador" else "Mostrar buscador") },
+            onClick = {
+              showOverflowMenu = false
+              onUpdateTabViewPrefs(null, !showSearchBar, null)
+            },
+          )
+          HorizontalDivider()
+          DropdownMenuItem(
+            text = {
+              Text(if (isPrivateView) "Cerrar todas las privadas" else "Cerrar todas las pestañas")
+            },
+            leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
+            onClick = {
+              showOverflowMenu = false
+              if (isPrivateView) onCloseAllPrivateTabs() else onCloseAllTabs()
+            },
+            modifier = Modifier.testTag("close_all_tabs_button"),
+          )
+        }
+      }
+    }
+  }
+
   Surface(
     modifier = Modifier.fillMaxSize().testTag("tabs_overview_sheet"),
     color = screenBg,
@@ -189,230 +398,76 @@ fun BrowserTabsOverviewSheet(
           .statusBarsPadding()
           .navigationBarsPadding(),
     ) {
-      // Chrome-style top bar: [ + ]    [ (count) | (grid) | (incognito) ]    [ ⋮ ]
-      Row(
-        modifier =
-          Modifier.fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        // Left rounded-square "+" button
-        Surface(
-          onClick = {
-            val targetGroup = if (segment == TabSwitcherSegment.GROUPS) selectedGroupFilter else null
-            onNewTab(isPrivateView, targetGroup)
-          },
-          shape = RoundedCornerShape(14.dp),
-          color = if (isPrivateView) Color(0xFFCEBBFF) else MaterialTheme.colorScheme.primaryContainer,
-          modifier = Modifier.size(48.dp).testTag("tabs_overview_new_button"),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = Icons.Rounded.Add,
-              contentDescription = if (isPrivateView) "Nueva pestaña privada" else "Nueva pestaña",
-              tint =
-                if (isPrivateView) Color(0xFF22133F)
-                else MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(24.dp),
-            )
-          }
-        }
-
-        // Minimalist pill switcher
-        Surface(
-          shape = RoundedCornerShape(20.dp),
-          color = Color.Transparent,
-          modifier =
-            Modifier.veyraMinimalSurface(
-              cornerRadius = 20.dp,
-              containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
-            ),
-        ) {
-          Row(
-            modifier = Modifier.padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            ChromeSwitcherSegmentButton(
-              selected = segment == TabSwitcherSegment.NORMAL,
-              selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
-              onClick = { segment = TabSwitcherSegment.NORMAL },
-              contentDescription = "Pestañas normales ($normalCount)",
-              modifier = Modifier.testTag("tabs_segment_normal"),
-            ) {
-              Surface(
-                modifier = Modifier.size(20.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = Color.Transparent,
-                border =
-                  BorderStroke(
-                    width = 1.6.dp,
-                    color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
-                  ),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Text(
-                    text = normalCount.coerceAtMost(99).toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (segment == TabSwitcherSegment.NORMAL) controlContent else mutedContent,
-                  )
-                }
-              }
-            }
-
-            ChromeSwitcherSegmentButton(
-              selected = segment == TabSwitcherSegment.GROUPS,
-              selectedBg = if (isDark || isPrivateView) Color(0xFF39324A) else MaterialTheme.colorScheme.surface,
-              onClick = { segment = TabSwitcherSegment.GROUPS },
-              contentDescription = "Grupos de pestañas",
-              modifier = Modifier.testTag("tabs_segment_groups"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.GridView,
-                contentDescription = null,
-                tint = if (segment == TabSwitcherSegment.GROUPS) controlContent else mutedContent,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-
-            ChromeSwitcherSegmentButton(
-              selected = segment == TabSwitcherSegment.PRIVATE,
-              selectedBg = Color(0xFF47366E),
-              onClick = { segment = TabSwitcherSegment.PRIVATE },
-              contentDescription = "Pestañas privadas ($privateCount)",
-              modifier = Modifier.testTag("tabs_segment_private"),
-            ) {
-              Icon(
-                imageVector = Icons.Outlined.VisibilityOff,
-                contentDescription = null,
-                tint =
-                  if (segment == TabSwitcherSegment.PRIVATE) Color(0xFFE7DCFF) else mutedContent,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
-
-        // Right overflow menu
-        Box {
-          IconButton(
-            onClick = { showOverflowMenu = true },
-            modifier = Modifier.testTag("tabs_overflow_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.MoreVert,
-              contentDescription = "Más opciones de pestañas",
-              tint = controlContent,
-            )
-          }
-          DropdownMenu(
-            expanded = showOverflowMenu,
-            onDismissRequest = { showOverflowMenu = false },
-          ) {
-            if (!isPrivateView && canRestoreClosedTab) {
-              DropdownMenuItem(
-                text = { Text("Restaurar pestaña cerrada") },
-                leadingIcon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
-                onClick = {
-                  showOverflowMenu = false
-                  onRestoreClosedTab()
-                },
-                modifier = Modifier.testTag("restore_closed_tab_button"),
-              )
-            }
-            if (!isPrivateView) {
-              DropdownMenuItem(
-                text = { Text("Nuevo grupo de pestañas") },
-                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                onClick = {
-                  showOverflowMenu = false
-                  showCreateGroupDialog = true
-                },
-                modifier = Modifier.testTag("create_tab_group_button"),
-              )
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-              text = {
-                Text(if (isPrivateView) "Cerrar todas las privadas" else "Cerrar todas las pestañas")
-              },
-              leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
-              onClick = {
-                showOverflowMenu = false
-                if (isPrivateView) onCloseAllPrivateTabs() else onCloseAllTabs()
-              },
-              modifier = Modifier.testTag("close_all_tabs_button"),
-            )
-          }
-        }
+      if (!controlsAtBottom) {
+        tabsHeaderControls()
       }
 
-      // Minimalist pill search bar + Grid/List layout toggle
-      Surface(
-        modifier =
-          Modifier.fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .padding(bottom = 10.dp)
-            .heightIn(min = 50.dp)
-            .veyraMinimalSurface(
-              cornerRadius = 25.dp,
-              containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
-            ),
-        shape = CircleShape,
-        color = Color.Transparent,
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      if (showSearchBar) {
+        // Minimalist pill search bar + Grid/List layout toggle
+        Surface(
+          modifier =
+            Modifier.fillMaxWidth()
+              .padding(horizontal = 14.dp)
+              .padding(top = if (controlsAtBottom) 10.dp else 0.dp, bottom = 10.dp)
+              .heightIn(min = 50.dp)
+              .veyraMinimalSurface(
+                cornerRadius = 25.dp,
+                containerColor = if (isPrivateView) Color(0xFF261E36) else Color.Unspecified,
+              ),
+          shape = CircleShape,
+          color = Color.Transparent,
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = mutedContent,
-            modifier = Modifier.size(20.dp),
-          )
-          Box(modifier = Modifier.weight(1f).padding(vertical = 13.dp)) {
-            if (searchQuery.isEmpty()) {
-              Text(
-                text = if (isPrivateView) "Buscar pestañas privadas" else "Buscar pestañas",
-                style = MaterialTheme.typography.bodyLarge,
-                color = mutedContent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            BasicTextField(
-              value = searchQuery,
-              onValueChange = { searchQuery = it },
-              singleLine = true,
-              textStyle = MaterialTheme.typography.bodyLarge.copy(color = controlContent),
-              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-              modifier = Modifier.fillMaxWidth().testTag("tabs_search_input"),
-            )
-          }
-          if (searchQuery.isNotEmpty()) {
-            IconButton(onClick = { searchQuery = "" }) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Limpiar búsqueda",
-                tint = mutedContent,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-          IconButton(
-            onClick = { compactListMode = !compactListMode },
-            modifier = Modifier.testTag("tabs_layout_toggle_button"),
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Icon(
-              imageVector = if (compactListMode) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
-              contentDescription = if (compactListMode) "Ver en cuadrícula" else "Ver en lista compacta",
+              imageVector = Icons.Rounded.Search,
+              contentDescription = null,
               tint = mutedContent,
               modifier = Modifier.size(20.dp),
             )
+            Box(modifier = Modifier.weight(1f).padding(vertical = 13.dp)) {
+              if (searchQuery.isEmpty()) {
+                Text(
+                  text = if (isPrivateView) "Buscar pestañas privadas" else "Buscar tus pestañas",
+                  style = MaterialTheme.typography.bodyLarge,
+                  color = mutedContent,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              BasicTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = controlContent),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth().testTag("tabs_search_input"),
+              )
+            }
+            if (searchQuery.isNotEmpty()) {
+              IconButton(onClick = { searchQuery = "" }) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = "Limpiar búsqueda",
+                  tint = mutedContent,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            IconButton(
+              onClick = { compactListMode = !compactListMode },
+              modifier = Modifier.testTag("tabs_layout_toggle_button"),
+            ) {
+              Icon(
+                imageVector = if (compactListMode) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
+                contentDescription = if (compactListMode) "Ver en cuadrícula" else "Ver en lista compacta",
+                tint = mutedContent,
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
         }
       }
@@ -535,7 +590,7 @@ fun BrowserTabsOverviewSheet(
         }
       } else {
         LazyVerticalGrid(
-          columns = GridCells.Fixed(2),
+          columns = GridCells.Fixed(gridColumns.coerceIn(2, 3)),
           modifier = Modifier.weight(1f).fillMaxWidth(),
           verticalArrangement = Arrangement.spacedBy(12.dp),
           horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -560,6 +615,10 @@ fun BrowserTabsOverviewSheet(
             )
           }
         }
+      }
+
+      if (controlsAtBottom) {
+        tabsHeaderControls()
       }
     }
   }

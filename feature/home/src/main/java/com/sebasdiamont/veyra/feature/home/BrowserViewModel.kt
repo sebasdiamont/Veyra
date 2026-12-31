@@ -17,8 +17,11 @@ import com.sebasdiamont.veyra.core.data.local.SitePermissionRecordEntity
 import com.sebasdiamont.veyra.core.data.local.TabGroupEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferencesStore
+import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
 import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
 import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarZone
 import com.sebasdiamont.veyra.core.data.repository.BrowserDownloadsRepository
 import com.sebasdiamont.veyra.core.data.repository.BrowserLibraryRepository
 import com.sebasdiamont.veyra.core.data.repository.BrowserSitePermissionsRepository
@@ -561,6 +564,39 @@ class BrowserViewModel(
     }
   }
 
+  fun closeCurrentTab() {
+    val active = sessionManager.activeTab ?: return
+    closeTab(active.id)
+  }
+
+  fun duplicateCurrentTab() {
+    val active = sessionManager.activeTab ?: return
+    val targetUrl = active.url.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    openNewTab(initialUrl = targetUrl, select = true, isPrivate = active.isPrivate, groupId = active.groupId)
+  }
+
+  fun toggleThemeLightDark() {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      store.update { prefs ->
+        val nextTheme =
+          when (prefs.themeModeKey) {
+            "DARK" -> "LIGHT"
+            "LIGHT" -> "DARK"
+            else -> "DARK"
+          }
+        prefs.copy(themeModeKey = nextTheme)
+      }
+    }
+  }
+
+  fun clearCurrentSiteData() {
+    clearBrowsingData(
+      BrowsingDataSelection(history = false, cookies = true, cache = true, siteData = true),
+      ClearDataRange.ALL_TIME,
+    )
+  }
+
   // --- Find in Page ---
 
   fun findInPage(query: String, backwards: Boolean = false) {
@@ -928,11 +964,84 @@ class BrowserViewModel(
     }
   }
 
-  // --- Preferences & Wallpaper ---
+  // --- Preferences, Layout Editor & Wallpaper ---
 
   fun updatePreferences(transform: (BrowserPreferences) -> BrowserPreferences) {
     val store = preferencesStore ?: return
     viewModelScope.launch(ioDispatcher) { store.update(transform) }
+  }
+
+  fun moveShortcutInLayout(
+    item: BrowserShortcutId,
+    fromZone: ToolbarZone,
+    toZone: ToolbarZone,
+    targetIndex: Int? = null,
+  ) {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      var error: String? = null
+      store.update { current ->
+        val res = ToolbarLayoutEditor.moveOrReorder(current, item, fromZone, toZone, targetIndex)
+        error = res.errorMessage
+        res.preferences
+      }
+      error?.let { noticeMessageFlow.value = it }
+    }
+  }
+
+  fun addShortcutToLayout(
+    item: BrowserShortcutId,
+    toZone: ToolbarZone,
+    targetIndex: Int? = null,
+  ) {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      var error: String? = null
+      store.update { current ->
+        val res = ToolbarLayoutEditor.addShortcut(current, item, toZone, targetIndex)
+        error = res.errorMessage
+        res.preferences
+      }
+      error?.let { noticeMessageFlow.value = it }
+    }
+  }
+
+  fun removeShortcutFromLayout(
+    item: BrowserShortcutId,
+    fromZone: ToolbarZone,
+  ) {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      var error: String? = null
+      store.update { current ->
+        val res = ToolbarLayoutEditor.removeShortcut(current, item, fromZone)
+        error = res.errorMessage
+        res.preferences
+      }
+      error?.let { noticeMessageFlow.value = it }
+    }
+  }
+
+  fun reorderMenuShortcuts(fromIndex: Int, toIndex: Int) {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      store.update { current -> ToolbarLayoutEditor.reorderMenu(current, fromIndex, toIndex) }
+    }
+  }
+
+  fun resetToolbarLayoutToFactory() {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      store.update { current -> ToolbarLayoutEditor.resetToFactory(current) }
+      noticeMessageFlow.value = "Diseño restablecido de fábrica."
+    }
+  }
+
+  fun markToolbarEditTutorialSeen() {
+    val store = preferencesStore ?: return
+    viewModelScope.launch(ioDispatcher) {
+      store.update { current -> current.copy(hasSeenToolbarEditTutorial = true) }
+    }
   }
 
   fun setHomeWallpaperFromUri(context: Context, uri: Uri) {

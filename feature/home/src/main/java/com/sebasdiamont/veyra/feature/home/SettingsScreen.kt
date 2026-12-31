@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
 import com.sebasdiamont.veyra.core.data.preferences.LinkOpenBehavior
 import com.sebasdiamont.veyra.core.data.preferences.StartupBehavior
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor
 import com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutMode
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraAmbientBackground
 import com.sebasdiamont.veyra.core.designsystem.component.VeyraSectionHeader
@@ -283,13 +284,13 @@ fun SettingsScreen(
             }
           }
 
-          // 2. Toolbar Layout & Gestures (Via / Arc / Safari / Chrome)
+          // 2. Toolbar Layout, Chrome Gestures & Tabs Customization
           SettingsSectionCard(
-            title = "Barras y navegación táctil",
+            title = "Barras, gestos y pestañas",
             icon = Icons.Outlined.ViewAgenda,
             tint = MaterialTheme.colorScheme.secondary,
           ) {
-            Text("Disposición de barra", style = MaterialTheme.typography.labelLarge)
+            Text("Preajuste de barra", style = MaterialTheme.typography.labelLarge)
             Row(
               modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,7 +298,9 @@ fun SettingsScreen(
               ToolbarLayoutMode.entries.forEach { mode ->
                 FilterChip(
                   selected = preferences.toolbarLayout == mode,
-                  onClick = { onUpdatePreferences { it.copy(toolbarLayout = mode) } },
+                  onClick = {
+                    onUpdatePreferences { ToolbarLayoutEditor.applyLayoutPreset(it, mode) }
+                  },
                   label = { Text(mode.label) },
                   modifier = Modifier.heightIn(min = 48.dp).testTag("toolbar_layout_${mode.name}"),
                 )
@@ -305,23 +308,69 @@ fun SettingsScreen(
             }
 
             HorizontalDivider()
+            SettingsSwitchRow("Deslizar buscador izq/der para cambiar pestaña", preferences.omniboxSwipeSwitchTabs) { v ->
+              onUpdatePreferences { it.copy(omniboxSwipeSwitchTabs = v) }
+            }
+            SettingsSwitchRow("Deslizar buscador abajo para abrir pestañas", preferences.omniboxSwipeDownOpensTabs) { v ->
+              onUpdatePreferences { it.copy(omniboxSwipeDownOpensTabs = v) }
+            }
+            SettingsSwitchRow("Deslizar barra inferior para cambiar pestaña", preferences.swipeBottomBarSwitchTabs) { v ->
+              onUpdatePreferences { it.copy(swipeBottomBarSwitchTabs = v) }
+            }
             SettingsSwitchRow("Auto-ocultar barra inferior al leer", preferences.autoHideToolbar) { v ->
               onUpdatePreferences { it.copy(autoHideToolbar = v) }
             }
-            SettingsSwitchRow("Deslizar barra para cambiar pestaña", preferences.swipeBottomBarSwitchTabs) { v ->
-              onUpdatePreferences { it.copy(swipeBottomBarSwitchTabs = v) }
+
+            HorizontalDivider()
+            Text("Vista de pestañas", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(2 to "2 columnas", 3 to "3 columnas").forEach { (cols, label) ->
+                FilterChip(
+                  selected = preferences.tabGridColumns == cols,
+                  onClick = { onUpdatePreferences { it.copy(tabGridColumns = cols) } },
+                  label = { Text(label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
             }
+            SettingsSwitchRow("Buscador en vista de pestañas", preferences.showTabSearchBar) { v ->
+              onUpdatePreferences { it.copy(showTabSearchBar = v) }
+            }
+            SettingsSwitchRow("Controles abajo en vista de pestañas", preferences.tabSwitcherControlsBottom) { v ->
+              onUpdatePreferences { it.copy(tabSwitcherControlsBottom = v) }
+            }
+
+            HorizontalDivider()
             SettingsSwitchRow("Botón Inicio en barra superior", preferences.showBarHomeButton) { v ->
-              onUpdatePreferences { it.copy(showBarHomeButton = v) }
+              onUpdatePreferences {
+                ToolbarLayoutEditor.applyLayoutPreset(it.copy(showBarHomeButton = v), it.toolbarLayout)
+              }
             }
             SettingsSwitchRow("Botón Adelante en barra inferior", preferences.showBarForwardButton) { v ->
-              onUpdatePreferences { it.copy(showBarForwardButton = v) }
+              onUpdatePreferences {
+                ToolbarLayoutEditor.applyLayoutPreset(it.copy(showBarForwardButton = v), it.toolbarLayout)
+              }
             }
             SettingsSwitchRow("Botón Marcadores en barra inferior", preferences.showBarBookmarksButton) { v ->
-              onUpdatePreferences { it.copy(showBarBookmarksButton = v) }
+              onUpdatePreferences {
+                ToolbarLayoutEditor.applyLayoutPreset(it.copy(showBarBookmarksButton = v), it.toolbarLayout)
+              }
             }
             SettingsSwitchRow("Botón rápido Extensiones en barra", preferences.showBarExtensionsButton) { v ->
-              onUpdatePreferences { it.copy(showBarExtensionsButton = v) }
+              onUpdatePreferences {
+                ToolbarLayoutEditor.applyLayoutPreset(it.copy(showBarExtensionsButton = v), it.toolbarLayout)
+              }
+            }
+
+            OutlinedButton(
+              onClick = { onUpdatePreferences { ToolbarLayoutEditor.resetToFactory(it) } },
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_reset_toolbar_button"),
+            ) {
+              Text("Restablecer barras y menú de fábrica")
             }
           }
 

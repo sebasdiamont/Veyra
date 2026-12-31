@@ -25,7 +25,9 @@ import com.sebasdiamont.veyra.core.data.local.BookmarkEntity
 import com.sebasdiamont.veyra.core.data.local.DownloadRecordEntity
 import com.sebasdiamont.veyra.core.data.local.ReadingListItemEntity
 import com.sebasdiamont.veyra.core.data.preferences.BrowserPreferences
+import com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId
 import com.sebasdiamont.veyra.core.data.preferences.ReaderThemeMode
+import com.sebasdiamont.veyra.core.data.preferences.ToolbarZone
 import com.sebasdiamont.veyra.core.designsystem.theme.VeyraThemeMode
 import com.sebasdiamont.veyra.core.engine.BrowserTabId
 import com.sebasdiamont.veyra.core.engine.BrowsingDataSelection
@@ -81,6 +83,8 @@ fun VeyraNavHost(
   onOpenBackgroundTab: (String) -> Unit = {},
   onSelectTab: (BrowserTabId) -> Unit,
   onCloseTab: (BrowserTabId) -> Unit,
+  onCloseCurrentTab: () -> Unit = {},
+  onDuplicateCurrentTab: () -> Unit = {},
   onCloseOtherTabs: (BrowserTabId) -> Unit = {},
   onCloseAllTabs: () -> Unit = {},
   onCloseAllPrivateTabs: () -> Unit = {},
@@ -110,6 +114,14 @@ fun VeyraNavHost(
   onToggleReaderMode: () -> Unit = {},
   onCloseReaderMode: () -> Unit = {},
   onUpdateReaderPrefs: (Int?, Int?, ReaderThemeMode?) -> Unit = { _, _, _ -> },
+  onToggleThemeLightDark: () -> Unit = {},
+  onMoveShortcut: (BrowserShortcutId, ToolbarZone, ToolbarZone, Int?) -> Unit = { _, _, _, _ -> },
+  onAddShortcut: (BrowserShortcutId, ToolbarZone, Int?) -> Unit = { _, _, _ -> },
+  onRemoveShortcut: (BrowserShortcutId, ToolbarZone) -> Unit = { _, _ -> },
+  onReorderMenuShortcuts: (Int, Int) -> Unit = { _, _ -> },
+  onResetToolbarToFactory: () -> Unit = {},
+  onMarkToolbarTutorialSeen: () -> Unit = {},
+  onUpdateTabSwitcherPrefs: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
   onSetTrackingProtection: (TrackingProtectionMode) -> Unit = {},
   onUpdatePreferences: ((BrowserPreferences) -> BrowserPreferences) -> Unit = {},
   onPickWallpaper: (Uri) -> Unit = {},
@@ -254,6 +266,8 @@ fun VeyraNavHost(
         onOpenBackgroundTab = onOpenBackgroundTab,
         onSelectTab = onSelectTab,
         onCloseTab = onCloseTab,
+        onCloseCurrentTab = onCloseCurrentTab,
+        onDuplicateCurrentTab = onDuplicateCurrentTab,
         onCloseOtherTabs = onCloseOtherTabs,
         onCloseAllTabs = onCloseAllTabs,
         onCloseAllPrivateTabs = onCloseAllPrivateTabs,
@@ -275,6 +289,7 @@ fun VeyraNavHost(
         onToggleReaderMode = onToggleReaderMode,
         onCloseReaderMode = onCloseReaderMode,
         onUpdateReaderPrefs = onUpdateReaderPrefs,
+        onToggleThemeLightDark = onToggleThemeLightDark,
         onClearSiteData = onClearBrowsingData,
         onConfirmDuplicateDownload = onConfirmDuplicateDownload,
         onDismissDuplicateDownload = onDismissDuplicateDownload,
@@ -292,6 +307,13 @@ fun VeyraNavHost(
         },
         onAnswerExtensionInstallPrompt = onAnswerExtensionInstallPrompt,
         onDismissExtensionPopup = onDismissExtensionPopup,
+        onMoveShortcut = onMoveShortcut,
+        onAddShortcut = onAddShortcut,
+        onRemoveShortcut = onRemoveShortcut,
+        onReorderMenuShortcuts = onReorderMenuShortcuts,
+        onResetToolbarToFactory = onResetToolbarToFactory,
+        onMarkToolbarTutorialSeen = onMarkToolbarTutorialSeen,
+        onUpdateTabSwitcherPrefs = onUpdateTabSwitcherPrefs,
         onOpenLibrary = { navController.navigate(LibraryRoute) },
         onOpenDownloads = { navController.navigate(DownloadsRoute) },
         onOpenPrivacy = { navController.navigate(PrivacyRoute) },

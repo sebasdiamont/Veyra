@@ -142,6 +142,85 @@ class BrowserPreferencesAndLibraryTest {
     }
 
   @Test
+  fun `toolbar layout editor moves omnibox and shortcuts, enforces limits, reorders menu, and resets`() =
+    runTest(testDispatcher) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val file = File(context.cacheDir, "prefs_layout_${System.nanoTime()}.preferences_pb")
+      val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+      val store = DataStoreBrowserPreferencesStore(dataStore)
+
+      // Move OMNIBOX to bottom bar right next to TABS, and move HOME to bottom bar
+      store.update { current ->
+        val afterOmnibox =
+          com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.moveOrReorder(
+            prefs = current,
+            item = com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.OMNIBOX,
+            fromZone = com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.TOP,
+            toZone = com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.BOTTOM,
+            targetIndex = 4,
+          ).preferences
+        com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.moveOrReorder(
+          prefs = afterOmnibox,
+          item = com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.HOME,
+          fromZone = com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.TOP,
+          toZone = com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.BOTTOM,
+        ).preferences
+      }
+
+      val moved = store.preferences.first()
+      assertFalse(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.OMNIBOX in moved.topBarItems)
+      assertTrue(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.OMNIBOX in moved.bottomBarItems)
+      assertTrue(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.HOME in moved.bottomBarItems)
+
+      // Required items cannot be removed or moved to 3-dots menu
+      val removeBlocked =
+        com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.removeShortcut(
+          moved,
+          com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.OMNIBOX,
+          com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.BOTTOM,
+        )
+      assertTrue(removeBlocked.errorMessage != null)
+      val menuBlocked =
+        com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.moveOrReorder(
+          moved,
+          com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.OMNIBOX,
+          com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.BOTTOM,
+          com.sebasdiamont.veyra.core.data.preferences.ToolbarZone.MENU,
+        )
+      assertTrue(menuBlocked.errorMessage != null)
+
+      // Reorder 3-dots menu and toggle Chrome gesture + tab grid prefs
+      store.update { current ->
+        com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.reorderMenu(current, 0, 2)
+          .copy(
+            hasSeenToolbarEditTutorial = true,
+            omniboxSwipeSwitchTabs = false,
+            omniboxSwipeDownOpensTabs = true,
+            tabGridColumns = 3,
+            tabSwitcherControlsBottom = true,
+          )
+      }
+      val reordered = store.preferences.first()
+      assertTrue(reordered.hasSeenToolbarEditTutorial)
+      assertFalse(reordered.omniboxSwipeSwitchTabs)
+      assertEquals(3, reordered.tabGridColumns)
+      assertTrue(reordered.tabSwitcherControlsBottom)
+      assertEquals(
+        com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.DEFAULT_MENU_ITEMS[0],
+        reordered.menuItems[2],
+      )
+
+      // Factory reset restores default bars and menu
+      store.update { com.sebasdiamont.veyra.core.data.preferences.ToolbarLayoutEditor.resetToFactory(it) }
+      val reset = store.preferences.first()
+      assertEquals(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.DEFAULT_TOP_BAR, reset.topBarItems)
+      assertEquals(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.DEFAULT_BOTTOM_BAR, reset.bottomBarItems)
+      assertEquals(com.sebasdiamont.veyra.core.data.preferences.BrowserShortcutId.DEFAULT_MENU_ITEMS, reset.menuItems)
+      assertEquals(2, reset.tabGridColumns)
+      file.delete()
+    }
+
+  @Test
   fun `library supports folders, bookmark editing, favorites, reading list dedup, and permission revocation`() =
     runTest(testDispatcher) {
       val context = ApplicationProvider.getApplicationContext<Context>()
